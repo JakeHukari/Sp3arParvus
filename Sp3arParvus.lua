@@ -104,6 +104,7 @@ local Flags = {
     ["Aim/TargetBlacklistedThroughTerrain"] = true,
     ["Aim/BypassBlacklistPriorityIfOccludedOrFar"] = false,
     ["Aim/BlacklistBypassDistance"] = 200,
+    ["Aim/TargetListMode"] = "Denylist",
     ["Aim/BodyParts"] = {"Head"},
     ["Aim/TargetGroups"] = {
         Head = true,
@@ -112,17 +113,6 @@ local Flags = {
         RightArm = true,
         LeftLeg = true,
         RightLeg = true
-    },
-    ["ShootBot/Enabled"] = false,
-    ["ShootBot/CPS"] = 8,
-    ["ShootBot/TeamCheck"] = false,
-    ["ShootBot/TargetParts"] = {
-        Head = false,
-        Torso = false,
-        LeftArm = false,
-        RightArm = false,
-        LeftLeg = false,
-        RightLeg = false
     },
     ["ESP/Enabled"] = true,
     ["ESP/MaxDistance"] = 10000,
@@ -204,7 +194,6 @@ if SAFE_MODE then
     Flags["Aim/AlwaysEnabled"]       = false
     Flags["Aim/TrackPlayers"]        = false
     Flags["Aim/TrackWorldHumanoids"] = false
-    Flags["ShootBot/Enabled"]        = false
     Flags["Misc/QTeleport"]          = false
 end
 
@@ -333,6 +322,10 @@ do
         ["Aim/Dampening/Threshold"] = true,
         ["Aim/Dampening/Strength"] = true,
         ["Aim/AttractionStrength"] = true,
+        ["ShootBot/Enabled"] = true,
+        ["ShootBot/CPS"] = true,
+        ["ShootBot/TeamCheck"] = true,
+        ["ShootBot/TargetParts"] = true,
     }
 
     -- Apply a flags table onto live Flags + update UI updaters ──────
@@ -738,6 +731,8 @@ do
             if type(UpdateAdvancedPlayerList) == "function" then UpdateAdvancedPlayerList() end
             if type(UpdateSettingsPanelList) == "function" then UpdateSettingsPanelList() end
             if type(UpdateTeamPanelList) == "function" then UpdateTeamPanelList() end
+            if type(UpdateTargettingListsUI) == "function" then UpdateTargettingListsUI() end
+            if type(UpdateTargettingModeUI) == "function" then UpdateTargettingModeUI() end
             if WorldHumState and WorldHumState.Page then
                 if WorldHumState.SubPage == "Manager" and type(ShowPresetManager) == "function" then
                     ShowPresetManager(WorldHumState.Page)
@@ -7643,7 +7638,11 @@ function GetClosest(Enabled, TeamCheck, VisibilityCheck, DistanceCheck, Distance
         local isWhitelisted = isIndivWhitelisted or (isTeamWhitelisted and not isIndivBlacklisted)
         local isBlacklisted = isIndivBlacklisted or (isTeamBlacklisted and not isIndivWhitelisted)
 
+        local isAllowlistMode = (Flags["Aim/TargetListMode"] == "Allowlist")
         if isWhitelisted then
+            continue
+        end
+        if isAllowlistMode and not isBlacklisted then
             continue
         end
 
@@ -7845,7 +7844,9 @@ function GetClosest(Enabled, TeamCheck, VisibilityCheck, DistanceCheck, Distance
     local stickyIsPlayer = StickyTarget ~= nil and StickyTarget:IsA("Player")
     local stickyId = stickyIsPlayer and StickyTarget.UserId or nil
     local stickyTeam = stickyIsPlayer and StickyTarget.Team and StickyTarget.Team.Name or nil
+    local isStickyWhitelisted = stickyId and (AdvancedPlayerPanelState.Whitelist[stickyId] or (stickyTeam and AdvancedPlayerPanelState.TeamWhitelist[stickyTeam] and not AdvancedPlayerPanelState.Blacklist[stickyId]))
     local isStickyBlacklisted = stickyId and (AdvancedPlayerPanelState.Blacklist[stickyId] or (stickyTeam and AdvancedPlayerPanelState.TeamBlacklist[stickyTeam] and not AdvancedPlayerPanelState.Whitelist[stickyId]))
+    local stickyBlockedByMode = stickyIsPlayer and (isStickyWhitelisted or (Flags["Aim/TargetListMode"] == "Allowlist" and not isStickyBlacklisted))
 
     local bypassStickyForPlayer = false
     local prioritizePlayers = (Flags["Aim/PrioritizePlayers"] ~= false) and (Flags["Aim/TrackPlayers"] ~= false)
@@ -7866,7 +7867,7 @@ function GetClosest(Enabled, TeamCheck, VisibilityCheck, DistanceCheck, Distance
         end
     end
 
-    local stickyValid = StickyTarget and StickyTarget.Parent and not isStickyBlacklisted and not bypassStickyForPlayer and not (stickyIsPlayer and Flags["Aim/TrackPlayers"] == false)
+    local stickyValid = StickyTarget and StickyTarget.Parent and not stickyBlockedByMode and not isStickyBlacklisted and not bypassStickyForPlayer and not (stickyIsPlayer and Flags["Aim/TrackPlayers"] == false)
     if stickyValid then
         for i = 1, CandidateCount do
             local entry = CandidateList[i]
@@ -9213,28 +9214,9 @@ end
 
 function UpdateActionButtonsState(player)
     if not player or not AdvancedPlayerPanelUI.Initialized then return end
-    local wBtn = AdvancedPlayerPanelUI.WhitelistBtn
-    local bBtn = AdvancedPlayerPanelUI.BlacklistBtn
-    local pBtn = AdvancedPlayerPanelUI.PrioritizeBtn
     local specBtn = AdvancedPlayerPanelUI.SpectateBtn
-
-    local isW = AdvancedPlayerPanelState.Whitelist[player.UserId]
-    local isB = AdvancedPlayerPanelState.Blacklist[player.UserId]
-    local isP = IsPlayerPrioritized(player)
     local isSpec = (AdvancedPlayerPanelState.Spectating == player)
 
-    if wBtn then
-        wBtn.Text = isW and "Unwhitelist" or "Whitelist"
-        wBtn.TextColor3 = isW and UI_THEME.Accent or UI_THEME.Text
-    end
-    if bBtn then
-        bBtn.Text = isB and "Unblacklist" or "Blacklist"
-        bBtn.TextColor3 = isB and UI_THEME.Accent or UI_THEME.Text
-    end
-    if pBtn then
-        pBtn.Text = isP and "Deprioritize" or "Prioritize"
-        pBtn.TextColor3 = isP and UI_THEME.Accent or UI_THEME.Text
-    end
     if specBtn then
         specBtn.Text = isSpec and "Stop Spec" or "Spectate"
         specBtn.BackgroundColor3 = isSpec and UI_THEME.Fail or UI_THEME.Element
@@ -9390,21 +9372,7 @@ function SwitchToPlayerPageView(viewName)
             UpdateActionButtonsState(selectedPlayer)
         end
     elseif viewName == "Settings" then
-        if listFrame then listFrame.Visible = false end
-        if teamFrame then teamFrame.Visible = false end
-        if detailsFrame then detailsFrame.Visible = false end
-        if settingsFrame then
-            settingsFrame.Visible = true
-            UpdateSettingsPanel()
-        end
-        if actionHeader then actionHeader.Visible = false end
-        if listBtn then listBtn.Visible = true end
-        if teamsBtn then teamsBtn.Visible = true end
-        if headerFrame then headerFrame.Position = UDim2.fromOffset(0, 0) end
-        if settingsFrame then
-            settingsFrame.Position = UDim2.fromOffset(0, 35)
-            settingsFrame.Size = UDim2.new(1, 0, 1, -35)
-        end
+        SwitchToPlayerPageView("List")
     end
 end
 
@@ -9457,49 +9425,13 @@ function InitializePlayerPage(page)
         return btn
     end
 
-    local wBtn = createMinBtn("Whitelist", actionHeaderFrame)
-    wBtn.Size = UDim2.new(0.19, -4, 0, 24)
-    AdvancedPlayerPanelUI.WhitelistBtn = wBtn
-
-    local bBtn = createMinBtn("Blacklist", actionHeaderFrame)
-    bBtn.Size = UDim2.new(0.19, -4, 0, 24)
-    AdvancedPlayerPanelUI.BlacklistBtn = bBtn
-
-    local pBtn = createMinBtn("Prioritize", actionHeaderFrame)
-    pBtn.Size = UDim2.new(0.19, -4, 0, 24)
-    AdvancedPlayerPanelUI.PrioritizeBtn = pBtn
-
     local tpBtn = createMinBtn("Teleport to", actionHeaderFrame)
-    tpBtn.Size = UDim2.new(0.21, -4, 0, 24)
+    tpBtn.Size = UDim2.new(0.5, -10, 0, 24)
     AdvancedPlayerPanelUI.TeleportBtn = tpBtn
 
     local specBtn = createMinBtn("Spectate", actionHeaderFrame)
-    specBtn.Size = UDim2.new(0.21, -4, 0, 24)
+    specBtn.Size = UDim2.new(0.5, -10, 0, 24)
     AdvancedPlayerPanelUI.SpectateBtn = specBtn
-
-    TrackConnection(wBtn.MouseButton1Click:Connect(function()
-        local player = AdvancedPlayerPanelState.SelectedPlayer
-        if player then
-            ToggleWhitelist(player)
-            UpdateActionButtonsState(player)
-        end
-    end))
-
-    TrackConnection(bBtn.MouseButton1Click:Connect(function()
-        local player = AdvancedPlayerPanelState.SelectedPlayer
-        if player then
-            ToggleBlacklist(player)
-            UpdateActionButtonsState(player)
-        end
-    end))
-
-    TrackConnection(pBtn.MouseButton1Click:Connect(function()
-        local player = AdvancedPlayerPanelState.SelectedPlayer
-        if player then
-            TogglePlayerPriority(player)
-            UpdateActionButtonsState(player)
-        end
-    end))
 
     TrackConnection(tpBtn.MouseButton1Click:Connect(function()
         local player = AdvancedPlayerPanelState.SelectedPlayer
@@ -9593,21 +9525,7 @@ function InitializePlayerPage(page)
     AdvancedPlayerPanelUI.TeamsBtn = teamsBtn
     local tbCorner = Instance.new("UICorner"); tbCorner.CornerRadius = UDim.new(0, 4); tbCorner.Parent = teamsBtn
 
-    local settingsBtn = Instance.new("TextButton")
-    settingsBtn.Size = UDim2.fromOffset(28, 24)
-    settingsBtn.Position = UDim2.new(0, 330, 0.5, -12)
-    settingsBtn.BackgroundColor3 = UI_THEME.Element
-    settingsBtn.Text = "⚙️"
-    settingsBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-    settingsBtn.TextSize = 14
-    settingsBtn.TextColor3 = UI_THEME.Text
-    settingsBtn.Parent = headerFrame
-    AdvancedPlayerPanelUI.SettingsBtn = settingsBtn
-    local sbCorner = Instance.new("UICorner"); sbCorner.CornerRadius = UDim.new(0, 4); sbCorner.Parent = settingsBtn
-
-    TrackConnection(settingsBtn.MouseButton1Click:Connect(function()
-        SwitchToPlayerPageView("Settings")
-    end))
+    AdvancedPlayerPanelUI.SettingsBtn = nil
 
     local ListFrame = Instance.new("Frame")
     ListFrame.Name = "ListFrame"
@@ -9645,49 +9563,12 @@ function InitializePlayerPage(page)
         end
     end))
 
-    local tabFrame = Instance.new("Frame")
-    tabFrame.Name = "TabFrame"
-    tabFrame.Size = UDim2.new(1, -20, 0, 30)
-    tabFrame.Position = UDim2.fromOffset(10, 45)
-    tabFrame.BackgroundTransparency = 1
-    tabFrame.Parent = ListFrame
-
-    local tabLayout = Instance.new("UIListLayout")
-    tabLayout.FillDirection = Enum.FillDirection.Horizontal
-    tabLayout.Padding = UDim.new(0, 5)
-    tabLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    tabLayout.Parent = tabFrame
-
-    local function CreateTab(name, label)
-        local btn = Instance.new("TextButton")
-        btn.Name = name .. "_Tab"
-        btn.Size = UDim2.new(0.33, -3, 1, 0)
-        btn.BackgroundColor3 = (AdvancedPlayerPanelState.ListTab == name) and UI_THEME.Accent or UI_THEME.Element
-        btn.Text = label
-        btn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-        btn.TextSize = 12
-        btn.TextColor3 = UI_THEME.Text
-        btn.Parent = tabFrame
-        local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, 6); corner.Parent = btn
-
-        TrackConnection(btn.MouseButton1Click:Connect(function()
-            AdvancedPlayerPanelState.ListTab = name
-            for tabName, tabBtn in pairs(AdvancedPlayerPanelUI.TabButtons) do
-                tabBtn.BackgroundColor3 = (tabName == name) and UI_THEME.Accent or UI_THEME.Element
-            end
-            UpdateAdvancedPlayerList()
-        end))
-        AdvancedPlayerPanelUI.TabButtons[name] = btn
-    end
-
-    CreateTab("All", "All")
-    CreateTab("Whitelisted", "Whitelisted (☮️)")
-    CreateTab("Blacklisted", "Blacklisted (☠️)")
+    AdvancedPlayerPanelState.ListTab = "All"
 
     local listContent = Instance.new("ScrollingFrame")
     listContent.Name = "ListContent"
-    listContent.Size = UDim2.new(1, -10, 1, -85)
-    listContent.Position = UDim2.fromOffset(5, 80)
+    listContent.Size = UDim2.new(1, -10, 1, -52)
+    listContent.Position = UDim2.fromOffset(5, 47)
     listContent.BackgroundTransparency = 1
     listContent.BorderSizePixel = 0
     listContent.ScrollBarThickness = 4
@@ -9945,85 +9826,7 @@ function InitializePlayerPage(page)
         settingsContent.CanvasSize = UDim2.new(0, 0, 0, settingsLayout.AbsoluteContentSize.Y + 20)
     end))
 
-    UI.CreateSection(settingsContent, "Targeting Rules for blacklisted (☠️) players")
-    UI.CreateToggle(settingsContent, "Target Blacklisted Through Terrain", "Aim/TargetBlacklistedThroughTerrain", Flags["Aim/TargetBlacklistedThroughTerrain"])
-    UI.CreateToggle(settingsContent, "Bypass Blacklist Priority If Occluded/Far", "Aim/BypassBlacklistPriorityIfOccludedOrFar", Flags["Aim/BypassBlacklistPriorityIfOccludedOrFar"])
-    UI.CreateNumericInput(settingsContent, "Blacklist Bypass Distance", "Aim/BlacklistBypassDistance", Flags["Aim/BlacklistBypassDistance"], 0, 10000, 10, "studs")
-
-    UI.CreateSection(settingsContent, "Target Prioritization (⭐) List")
-
-    local addPanel = Instance.new("Frame")
-    addPanel.Size = UDim2.new(1, 0, 0, 30)
-    addPanel.BackgroundTransparency = 1
-    addPanel.Parent = settingsContent
-
-    local addInput = Instance.new("TextBox")
-    addInput.Size = UDim2.new(0.5, -5, 1, 0)
-    addInput.Position = UDim2.fromOffset(0, 0)
-    addInput.BackgroundColor3 = UI_THEME.Element
-    addInput.Text = ""
-    addInput.PlaceholderText = "Player or Team name..."
-    addInput.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-    addInput.TextSize = 12
-    addInput.TextColor3 = UI_THEME.Text
-    addInput.PlaceholderColor3 = UI_THEME.TextDark
-    addInput.Parent = addPanel
-    local aiCorner = Instance.new("UICorner"); aiCorner.CornerRadius = UDim.new(0, 6); aiCorner.Parent = addInput
-
-    local function createAddBtn(text, posX, callback)
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(0.24, -4, 1, 0)
-        btn.Position = UDim2.new(posX, 2, 0, 0)
-        btn.BackgroundColor3 = UI_THEME.Element
-        btn.Text = text
-        btn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-        btn.TextSize = 11
-        btn.TextColor3 = UI_THEME.Accent
-        btn.Parent = addPanel
-        local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, 6); corner.Parent = btn
-
-        TrackConnection(btn.MouseButton1Click:Connect(callback))
-        return btn
-    end
-
-    createAddBtn("+ Player", 0.5, function()
-        local name = addInput.Text
-        if name and #name > 0 then
-            table.insert(AdvancedPlayerPanelState.PriorityList, {
-                type = "Player",
-                value = name
-            })
-            addInput.Text = ""
-            UpdateSettingsPanelList()
-        end
-    end)
-
-    createAddBtn("+ Team", 0.74, function()
-        local name = addInput.Text
-        if name and #name > 0 then
-            table.insert(AdvancedPlayerPanelState.PriorityList, {
-                type = "Team",
-                value = name
-            })
-            addInput.Text = ""
-            UpdateSettingsPanelList()
-        end
-    end)
-
-    local listContainer = Instance.new("Frame")
-    listContainer.Size = UDim2.new(1, 0, 0, 0)
-    listContainer.BackgroundTransparency = 1
-    listContainer.Parent = settingsContent
-    AdvancedPlayerPanelUI.PriorityListContainer = listContainer
-
-    local containerLayout = Instance.new("UIListLayout")
-    containerLayout.Padding = UDim.new(0, 4)
-    containerLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    containerLayout.Parent = listContainer
-
-    TrackConnection(containerLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-        listContainer.Size = UDim2.new(1, 0, 0, containerLayout.AbsoluteContentSize.Y)
-    end))
+    -- Targeting rules and priority list moved to the Targetting tab.
 
     TrackThread(task.spawn(function()
         while task.wait(0.5) do
@@ -10104,12 +9907,12 @@ function UpdateTeamPanelList()
         local row = Instance.new("Frame")
         row.Name = teamName .. "_Row"
         row.Size = UDim2.new(1, 0, 0, 40)
-        row.BackgroundColor3 = isWhitelisted and UI_THEME.Success or (isBlacklisted and UI_THEME.Fail or UI_THEME.Element)
+        row.BackgroundColor3 = UI_THEME.Element
         row.Parent = content
         local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0, 6); corner.Parent = row
 
         local nameLabel = Instance.new("TextLabel")
-        nameLabel.Size = UDim2.new(1, -160, 1, 0)
+        nameLabel.Size = UDim2.new(1, -50, 1, 0)
         nameLabel.Position = UDim2.fromOffset(10, 0)
         nameLabel.BackgroundTransparency = 1
         nameLabel.Text = string.format("%s [%d Players]", teamName, playerCount)
@@ -10125,7 +9928,7 @@ function UpdateTeamPanelList()
         expandBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
         expandBtn.Text = isExpanded and "↓" or "→"
         expandBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-        expandBtn.TextSize = 25
+        expandBtn.TextSize = 20
         expandBtn.TextColor3 = Color3.new(1, 1, 1)
         expandBtn.Parent = row
         local eCorner = Instance.new("UICorner"); eCorner.CornerRadius = UDim.new(0, 4); eCorner.Parent = expandBtn
@@ -10135,130 +9938,29 @@ function UpdateTeamPanelList()
             UpdateTeamPanelList()
         end))
 
-        local wBtn = Instance.new("TextButton")
-        wBtn.Size = UDim2.fromOffset(25, 25)
-        wBtn.Position = UDim2.new(1, -65, 0.5, -12)
-        wBtn.BackgroundColor3 = isWhitelisted and UI_THEME.Success or Color3.fromRGB(40, 40, 40)
-        wBtn.Text = "☮️"
-        wBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-        wBtn.TextSize = 12
-        wBtn.TextColor3 = Color3.new(1, 1, 1)
-        wBtn.Parent = row
-        local wCorner = Instance.new("UICorner"); wCorner.CornerRadius = UDim.new(0, 4); wCorner.Parent = wBtn
-
-        TrackConnection(wBtn.MouseButton1Click:Connect(function()
-            ToggleTeamWhitelist(teamName)
-            UpdateTeamPanelList()
-        end))
-
-        local bBtn = Instance.new("TextButton")
-        bBtn.Size = UDim2.fromOffset(25, 25)
-        bBtn.Position = UDim2.new(1, -95, 0.5, -12)
-        bBtn.BackgroundColor3 = isBlacklisted and UI_THEME.Fail or Color3.fromRGB(40, 40, 40)
-        bBtn.Text = "☠️"
-        bBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-        bBtn.TextSize = 12
-        bBtn.TextColor3 = Color3.new(1, 1, 1)
-        bBtn.Parent = row
-        local bCorner = Instance.new("UICorner"); bCorner.CornerRadius = UDim.new(0, 4); bCorner.Parent = bBtn
-
-        TrackConnection(bBtn.MouseButton1Click:Connect(function()
-            ToggleTeamBlacklist(teamName)
-            UpdateTeamPanelList()
-        end))
-
-        local isTeamPrioritized = IsTeamPrioritized(teamName)
-        local pBtn = Instance.new("TextButton")
-        pBtn.Size = UDim2.fromOffset(25, 25)
-        pBtn.Position = UDim2.new(1, -125, 0.5, -12)
-        pBtn.BackgroundColor3 = isTeamPrioritized and UI_THEME.Accent or Color3.fromRGB(40, 40, 40)
-        pBtn.Text = "⭐"
-        pBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-        pBtn.TextSize = 12
-        pBtn.TextColor3 = Color3.new(1, 1, 1)
-        pBtn.Parent = row
-        local pCorner = Instance.new("UICorner"); pCorner.CornerRadius = UDim.new(0, 4); pCorner.Parent = pBtn
-
-        TrackConnection(pBtn.MouseButton1Click:Connect(function()
-            ToggleTeamPriority(teamName)
-            UpdateTeamPanelList()
-        end))
-
         if isExpanded then
             local isLocalDNR = DNR(LocalPlayer)
             for _, player in ipairs(playersOnTeam) do
                 if not isLocalDNR and DNR(player) then
                     continue
                 end
-                local pId = player.UserId
-                local pWhitelisted = AdvancedPlayerPanelState.Whitelist[pId]
-                local pBlacklisted = AdvancedPlayerPanelState.Blacklist[pId]
-
                 local pRow = Instance.new("Frame")
-                pRow.Size = UDim2.new(1, -20, 0, 30)
+                pRow.Size = UDim2.new(1, -20, 0, 28)
                 pRow.Position = UDim2.fromOffset(20, 0)
-                pRow.BackgroundColor3 = pWhitelisted and UI_THEME.Success or (pBlacklisted and UI_THEME.Fail or Color3.fromRGB(35, 35, 35))
+                pRow.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
                 pRow.Parent = content
                 local pCorner = Instance.new("UICorner"); pCorner.CornerRadius = UDim.new(0, 4); pCorner.Parent = pRow
 
                 local pLabel = Instance.new("TextLabel")
-                pLabel.Size = UDim2.new(1, -95, 1, 0)
+                pLabel.Size = UDim2.new(1, -20, 1, 0)
                 pLabel.Position = UDim2.fromOffset(10, 0)
                 pLabel.BackgroundTransparency = 1
-                pLabel.Text = player.DisplayName or player.Name
+                pLabel.Text = string.format("%s (@%s)", player.DisplayName or player.Name, player.Name)
                 pLabel.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
                 pLabel.TextSize = 12
                 pLabel.TextColor3 = Color3.new(1, 1, 1)
                 pLabel.TextXAlignment = Enum.TextXAlignment.Left
                 pLabel.Parent = pRow
-
-                local pwBtn = Instance.new("TextButton")
-                pwBtn.Size = UDim2.fromOffset(20, 20)
-                pwBtn.Position = UDim2.new(1, -25, 0.5, -10)
-                pwBtn.BackgroundColor3 = pWhitelisted and UI_THEME.Success or Color3.fromRGB(45, 45, 45)
-                pwBtn.Text = "☮️"
-                pwBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-                pwBtn.TextSize = 10
-                pwBtn.TextColor3 = Color3.new(1, 1, 1)
-                pwBtn.Parent = pRow
-                local pwCorner = Instance.new("UICorner"); pwCorner.CornerRadius = UDim.new(0, 4); pwCorner.Parent = pwBtn
-
-                TrackConnection(pwBtn.MouseButton1Click:Connect(function()
-                    ToggleWhitelist(player)
-                    UpdateTeamPanelList()
-                end))
-
-                local pbBtn = Instance.new("TextButton")
-                pbBtn.Size = UDim2.fromOffset(20, 20)
-                pbBtn.Position = UDim2.new(1, -50, 0.5, -10)
-                pbBtn.BackgroundColor3 = pBlacklisted and UI_THEME.Fail or Color3.fromRGB(45, 45, 45)
-                pbBtn.Text = "☠️"
-                pbBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-                pbBtn.TextSize = 10
-                pbBtn.TextColor3 = Color3.new(1, 1, 1)
-                pbBtn.Parent = pRow
-                local pbCorner = Instance.new("UICorner"); pbCorner.CornerRadius = UDim.new(0, 4); pbCorner.Parent = pbBtn
-
-                TrackConnection(pbBtn.MouseButton1Click:Connect(function()
-                    ToggleBlacklist(player)
-                    UpdateTeamPanelList()
-                end))
-
-                local ppBtn = Instance.new("TextButton")
-                ppBtn.Size = UDim2.fromOffset(20, 20)
-                ppBtn.Position = UDim2.new(1, -75, 0.5, -10)
-                ppBtn.BackgroundColor3 = IsPlayerPrioritized(player) and UI_THEME.Accent or Color3.fromRGB(45, 45, 45)
-                ppBtn.Text = "⭐"
-                ppBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-                ppBtn.TextSize = 10
-                ppBtn.TextColor3 = Color3.new(1, 1, 1)
-                ppBtn.Parent = pRow
-                local ppCorner = Instance.new("UICorner"); ppCorner.CornerRadius = UDim.new(0, 4); ppCorner.Parent = ppBtn
-
-                TrackConnection(ppBtn.MouseButton1Click:Connect(function()
-                    TogglePlayerPriority(player)
-                    UpdateTeamPanelList()
-                end))
             end
         end
     end
@@ -10381,7 +10083,7 @@ function UpdateAdvancedPlayerList()
 
             local function createCopyableLabel(parent, text, position, font, size, color)
                 local container = Instance.new("Frame")
-                container.Size = UDim2.new(1, -175, 0, 20)
+                container.Size = UDim2.new(1, -125, 0, 20)
                 container.Position = position
                 container.BackgroundTransparency = 1
                 container.ZIndex = 3
@@ -10460,74 +10162,11 @@ function UpdateAdvancedPlayerList()
                 ShowAdvancedPlayerDetails(player)
             end))
 
-            local wBtn = Instance.new("TextButton")
-            wBtn.Name = "WBtn"
-            wBtn.Size = UDim2.fromOffset(25, 25)
-            wBtn.Position = UDim2.new(1, -100, 0.5, -12)
-            wBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-            wBtn.Text = "☮️"
-            wBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-            wBtn.TextSize = 12
-            wBtn.TextColor3 = Color3.new(1, 1, 1)
-            wBtn.ZIndex = 2
-            wBtn.Parent = frame
-            local wCorner = Instance.new("UICorner")
-            wCorner.CornerRadius = UDim.new(0, 4)
-            wCorner.Parent = wBtn
-
-            TrackConnection(wBtn.MouseButton1Click:Connect(function()
-                ToggleWhitelist(player)
-                UpdateAdvancedPlayerList()
-            end))
-
-            local bBtn = Instance.new("TextButton")
-            bBtn.Name = "BBtn"
-            bBtn.Size = UDim2.fromOffset(25, 25)
-            bBtn.Position = UDim2.new(1, -130, 0.5, -12)
-            bBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-            bBtn.Text = "☠️"
-            bBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-            bBtn.TextSize = 12
-            bBtn.TextColor3 = Color3.new(1, 1, 1)
-            bBtn.ZIndex = 2
-            bBtn.Parent = frame
-            local bCorner = Instance.new("UICorner")
-            bCorner.CornerRadius = UDim.new(0, 4)
-            bCorner.Parent = bBtn
-
-            TrackConnection(bBtn.MouseButton1Click:Connect(function()
-                ToggleBlacklist(player)
-                UpdateAdvancedPlayerList()
-            end))
-
-            local pBtn = Instance.new("TextButton")
-            pBtn.Name = "PBtn"
-            pBtn.Size = UDim2.fromOffset(25, 25)
-            pBtn.Position = UDim2.new(1, -160, 0.5, -12)
-            pBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
-            pBtn.Text = "⭐"
-            pBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-            pBtn.TextSize = 12
-            pBtn.TextColor3 = Color3.new(1, 1, 1)
-            pBtn.ZIndex = 2
-            pBtn.Parent = frame
-            local pCorner = Instance.new("UICorner")
-            pCorner.CornerRadius = UDim.new(0, 4)
-            pCorner.Parent = pBtn
-
-            TrackConnection(pBtn.MouseButton1Click:Connect(function()
-                TogglePlayerPriority(player)
-                UpdateAdvancedPlayerList()
-            end))
-
             entry.Frame = frame
             entry.NicknameLabel = nicknameLbl
             entry.UsernameLabel = usernameLbl
             entry.UserIdLabel = userIdLbl
             entry.DistanceLabel = distLbl
-            entry.WBtn = wBtn
-            entry.BBtn = bBtn
-            entry.PBtn = pBtn
 
             AdvancedPlayerPanelState.PlayerRowCache[userId] = entry
         else
@@ -10544,23 +10183,7 @@ function UpdateAdvancedPlayerList()
         end
 
         entry.Frame.LayoutOrder = math.floor(dist)
-        if isWhitelisted then
-            entry.Frame.BackgroundColor3 = UI_THEME.Success
-        elseif isBlacklisted then
-            entry.Frame.BackgroundColor3 = UI_THEME.Fail
-        else
-            entry.Frame.BackgroundColor3 = UI_THEME.Element
-        end
-
-        if entry.WBtn then
-            entry.WBtn.BackgroundColor3 = isIndivWhitelisted and UI_THEME.Success or Color3.fromRGB(40, 40, 40)
-        end
-        if entry.BBtn then
-            entry.BBtn.BackgroundColor3 = isIndivBlacklisted and UI_THEME.Fail or Color3.fromRGB(40, 40, 40)
-        end
-        if entry.PBtn then
-            entry.PBtn.BackgroundColor3 = IsPlayerPrioritized(player) and UI_THEME.Accent or Color3.fromRGB(40, 40, 40)
-        end
+        entry.Frame.BackgroundColor3 = UI_THEME.Element
     end
 
     for userId, entry in pairs(AdvancedPlayerPanelState.PlayerRowCache) do
@@ -14669,7 +14292,7 @@ CreateLocalHealthHUD(ScreenGui)
 CreateClosestPlayerTracker()
 CreateCenterDot(ScreenGui)
 
-local AimTab = UI.CreateTab("Tracking")
+local AimTab = UI.CreateTab("Targetting")
 local VisualsTab = UI.CreateTab("Visuals")
 local WorldLightingTab = UI.CreateTab("WorldLighting")
 local HumanoidTab = UI.CreateTab("Humanoid")
@@ -17172,12 +16795,11 @@ TrackConnection(wListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Conn
 end))
 
 if SAFE_MODE then
-
     local safeBanner = Instance.new("TextLabel")
-    safeBanner.Size = UDim2.new(1, 0, 0, 36)
+    safeBanner.Size = UDim2.new(1, 0, 0, 32)
     safeBanner.BackgroundColor3 = Color3.fromRGB(20, 60, 30)
     safeBanner.BorderSizePixel = 0
-    safeBanner.Text = "⚠  Camera Tracking & Input Simulation\nare disabled in Safe Mode"
+    safeBanner.Text = "⚠  Camera Tracking is disabled in Safe Mode"
     safeBanner.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
     safeBanner.TextSize = 11
     safeBanner.TextColor3 = Color3.fromRGB(60, 200, 100)
@@ -17187,22 +16809,116 @@ if SAFE_MODE then
     bnCorner.CornerRadius = UDim.new(0, 6)
     bnCorner.Parent = safeBanner
 end
-UI.CreateSection(AimTab, "Camera Tracking Assistant")
-UI.CreateToggle(AimTab, "Enable Camera Tracking (Overall)", "Aim/AimLock", Flags["Aim/AimLock"], function(state)
+
+-- Sub-navigation bar inside Targetting tab ─────────────────────────
+local TargettingSubTabs = {
+    Active = "Tracking",
+    Buttons = {},
+    Pages = {},
+    ListFilter = "All",
+    SearchText = "",
+}
+
+do
+    local subNav = Instance.new("Frame")
+    subNav.Name = "TargettingSubNav"
+    subNav.Size = UDim2.new(1, 0, 0, 30)
+    subNav.BackgroundTransparency = 1
+    subNav.Parent = AimTab
+
+    local subNavLayout = Instance.new("UIListLayout")
+    subNavLayout.FillDirection = Enum.FillDirection.Horizontal
+    subNavLayout.Padding = UDim.new(0, 6)
+    subNavLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    subNavLayout.Parent = subNav
+
+    local function makeSubPage(name)
+        local p = Instance.new("Frame")
+        p.Name = "Targetting_" .. name .. "_SubPage"
+        p.Size = UDim2.new(1, 0, 0, 0)
+        p.AutomaticSize = Enum.AutomaticSize.Y
+        p.BackgroundTransparency = 1
+        p.Visible = (name == "Tracking")
+        p.Parent = AimTab
+
+        local l = Instance.new("UIListLayout")
+        l.Padding = UDim.new(0, 5)
+        l.HorizontalAlignment = Enum.HorizontalAlignment.Left
+        l.SortOrder = Enum.SortOrder.LayoutOrder
+        l.Parent = p
+
+        TargettingSubTabs.Pages[name] = p
+        return p
+    end
+
+    local function switchSubTab(name)
+        TargettingSubTabs.Active = name
+        for k, page in pairs(TargettingSubTabs.Pages) do
+            page.Visible = (k == name)
+        end
+        for k, btn in pairs(TargettingSubTabs.Buttons) do
+            local active = (k == name)
+            btn.BackgroundColor3 = active and UI_THEME.Accent or UI_THEME.Element
+            btn.TextColor3 = active and Color3.new(1, 1, 1) or UI_THEME.TextDark
+        end
+        if name == "Lists" then
+            if type(UpdateTargettingModeUI) == "function" then UpdateTargettingModeUI() end
+            if type(UpdateTargettingListsUI) == "function" then UpdateTargettingListsUI() end
+        end
+    end
+
+    local defs = {
+        { id = "Tracking", label = "Tracking" },
+        { id = "Lists",    label = "Allow / Deny" },
+        { id = "Visuals",  label = "Visuals" },
+    }
+    for i, def in ipairs(defs) do
+        local btn = Instance.new("TextButton")
+        btn.Name = def.id .. "_SubBtn"
+        btn.LayoutOrder = i
+        btn.Size = UDim2.new(1 / #defs, -4, 1, 0)
+        btn.BackgroundColor3 = (def.id == "Tracking") and UI_THEME.Accent or UI_THEME.Element
+        btn.BorderSizePixel = 0
+        btn.Text = def.label
+        btn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+        btn.TextSize = 12
+        btn.TextColor3 = (def.id == "Tracking") and Color3.new(1, 1, 1) or UI_THEME.TextDark
+        btn.Parent = subNav
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 6); c.Parent = btn
+        TargettingSubTabs.Buttons[def.id] = btn
+        TrackConnection(btn.MouseButton1Click:Connect(function()
+            switchSubTab(def.id)
+        end))
+    end
+
+    makeSubPage("Tracking")
+    makeSubPage("Lists")
+    makeSubPage("Visuals")
+end
+
+local AimTrackingPage = TargettingSubTabs.Pages.Tracking
+local AimListsPage    = TargettingSubTabs.Pages.Lists
+local AimVisualsPage  = TargettingSubTabs.Pages.Visuals
+
+-- ╔══════════════════════════════════════════════════════════════════╗
+-- ║  Targetting → Tracking Sub-Page                                  ║
+-- ╚══════════════════════════════════════════════════════════════════╝
+UI.CreateSection(AimTrackingPage, "Camera Tracking Assistant")
+UI.CreateToggle(AimTrackingPage, "Enable Camera Tracking (Overall)", "Aim/AimLock", Flags["Aim/AimLock"], function(state)
     if not state then
         CachedTarget = nil
         ClearAimLockState(false)
     end
 end)
-UI.CreateToggle(AimTab, "Always Active (No Keybind — If OFF: hold RMB to track)", "Aim/AlwaysEnabled", Flags["Aim/AlwaysEnabled"])
-UI.CreateToggle(AimTab, "Stop Inside Humanoid Area (If OFF: Lock Part Center)", "Aim/HumanoidAreaLock", Flags["Aim/HumanoidAreaLock"])
-UI.CreateToggle(AimTab, "Track Players (Ctrl + ~)", "Aim/TrackPlayers", Flags["Aim/TrackPlayers"], function(state)
+UI.CreateToggle(AimTrackingPage, "Always Active (No Keybind — If OFF: hold RMB to track)", "Aim/AlwaysEnabled", Flags["Aim/AlwaysEnabled"])
+UI.CreateToggle(AimTrackingPage, "Stop Inside Humanoid Area (If OFF: Lock Part Center)", "Aim/HumanoidAreaLock", Flags["Aim/HumanoidAreaLock"])
+UI.CreateToggle(AimTrackingPage, "Track Players (Ctrl + ~)", "Aim/TrackPlayers", Flags["Aim/TrackPlayers"], function(state)
     CachedTarget = nil
     if not state and AimState.LastAimTarget and AimState.LastAimTarget:IsA("Player") then
         ClearAimLockState(false)
     end
 end)
-UI.CreateToggle(AimTab, "Track Nearby World Humanoids (Ctrl+H)", "Aim/TrackWorldHumanoids", Flags["Aim/TrackWorldHumanoids"], function(state)
+UI.CreateToggle(AimTrackingPage, "Track Nearby World Humanoids (Ctrl+H)", "Aim/TrackWorldHumanoids", Flags["Aim/TrackWorldHumanoids"], function(state)
     CachedTarget = nil
     if not state and not Flags["Visuals/HighlightWorldHumanoids"] and WorkspaceTracker and WorkspaceTracker.WorldHumEntities then
         table.clear(WorkspaceTracker.WorldHumEntities)
@@ -17211,41 +16927,26 @@ UI.CreateToggle(AimTab, "Track Nearby World Humanoids (Ctrl+H)", "Aim/TrackWorld
         ClearAimLockState(false)
     end
 end)
-WorkspaceTracker.AimTabButton = UI.CreateButton(AimTab, "Open Workspace Target Browser", function()
+WorkspaceTracker.AimTabButton = UI.CreateButton(AimTrackingPage, "Open Workspace Target Browser", function()
     WorkspaceTracker.ToggleBrowser()
 end)
-UI.CreateToggle(AimTab, "Prioritize Players Over World/Workspace Humanoids", "Aim/PrioritizePlayers", Flags["Aim/PrioritizePlayers"], function(state)
+UI.CreateToggle(AimTrackingPage, "Prioritize Players Over World/Workspace Humanoids", "Aim/PrioritizePlayers", Flags["Aim/PrioritizePlayers"], function(state)
     Flags["Aim/PrioritizePlayerHumanoids"] = state
     USER_MODIFIED_FLAGS["Aim/PrioritizePlayerHumanoids"] = true
     CachedTarget = nil
 end)
 UIState.Updaters["Aim/PrioritizePlayerHumanoids"] = UIState.Updaters["Aim/PrioritizePlayers"]
-UI.CreateToggle(AimTab, "Ignore Teammates", "Aim/TeamCheck", Flags["Aim/TeamCheck"])
-UI.CreateToggle(AimTab, "Auto Whitelist Friends/Connections", "Aim/AutoWhitelistFriends", Flags["Aim/AutoWhitelistFriends"], function(state)
-    if state then
-        task.spawn(function()
-            if not LocalPlayer then return end
-            for _, p in ipairs(Players:GetPlayers()) do
-                if p ~= LocalPlayer and p.UserId > 0 and LocalPlayer.UserId > 0 then
-                    pcall(function()
-                        if LocalPlayer:IsFriendsWith(p.UserId) then
-                            AdvancedPlayerPanelState.Whitelist[p.UserId] = true
-                        end
-                    end)
-                end
-            end
-        end)
-    end
-end)
-UI.CreateToggle(AimTab, "Visibility Check (Raycast)", "Aim/VisibilityCheck", Flags["Aim/VisibilityCheck"])
-UI.CreateToggle(AimTab, "Show Tracking Indicator Dots", "Aim/ShowAssistDots", Flags["Aim/ShowAssistDots"])
-UI.CreateNumericInput(AimTab, "Player Attraction Strength", "Aim/AttractionStrength/Player", Flags["Aim/AttractionStrength/Player"], 0, 500, 10, "%", function(val)
+UI.CreateToggle(AimTrackingPage, "Ignore Teammates", "Aim/TeamCheck", Flags["Aim/TeamCheck"])
+UI.CreateToggle(AimTrackingPage, "Visibility Check (Raycast)", "Aim/VisibilityCheck", Flags["Aim/VisibilityCheck"])
+
+UI.CreateSection(AimTrackingPage, "Attraction & FOV")
+UI.CreateNumericInput(AimTrackingPage, "Player Attraction Strength", "Aim/AttractionStrength/Player", Flags["Aim/AttractionStrength/Player"], 0, 500, 10, "%", function(val)
     Flags["Aim/AttractionStrength/PlayerHumanoid"] = val
     USER_MODIFIED_FLAGS["Aim/AttractionStrength/PlayerHumanoid"] = true
 end)
 UIState.Updaters["Aim/AttractionStrength/PlayerHumanoid"] = UIState.Updaters["Aim/AttractionStrength/Player"]
 
-UI.CreateNumericInput(AimTab, "Non-Player Attraction Strength", "Aim/AttractionStrength/NonPlayer", Flags["Aim/AttractionStrength/NonPlayer"], 0, 500, 10, "%", function(val)
+UI.CreateNumericInput(AimTrackingPage, "Non-Player Attraction Strength", "Aim/AttractionStrength/NonPlayer", Flags["Aim/AttractionStrength/NonPlayer"], 0, 500, 10, "%", function(val)
     Flags["Aim/AttractionStrength/NonPlayerHumanoid"] = val
     USER_MODIFIED_FLAGS["Aim/AttractionStrength/NonPlayerHumanoid"] = true
 end)
@@ -17259,17 +16960,16 @@ UIState.Updaters["Aim/AttractionStrength"] = function(val)
         UIState.Updaters["Aim/AttractionStrength/NonPlayer"](val)
     end
 end
-UI.CreateNumericInput(AimTab, "FOV Radius", "Aim/FOV/Radius", Flags["Aim/FOV/Radius"], 0, 500, 5, "px")
-UI.CreateToggle(AimTab, "Show FOV Circle", "Aim/FOV/ShowCircle", Flags["Aim/FOV/ShowCircle"])
+UI.CreateNumericInput(AimTrackingPage, "FOV Radius", "Aim/FOV/Radius", Flags["Aim/FOV/Radius"], 0, 500, 5, "px")
 
-UI.CreateSection(AimTab, "Target Zone Selector")
+UI.CreateSection(AimTrackingPage, "Target Zone Selector")
 
 do
     local TargetArea = Instance.new("Frame")
     TargetArea.Name = "TargetArea"
     TargetArea.Size = UDim2.new(1, 0, 0, 220)
     TargetArea.BackgroundTransparency = 1
-    TargetArea.Parent = AimTab
+    TargetArea.Parent = AimTrackingPage
 
     local PriorityLabel = Instance.new("TextLabel")
     PriorityLabel.Name = "PriorityLabel"
@@ -17345,76 +17045,604 @@ do
     RightLeg.AnchorPoint = Vector2.new(0, 0)
 end
 
-UI.CreateSection(AimTab, "Input Simulation")
-UI.CreateToggle(AimTab, "Enable Input Simulation", "ShootBot/Enabled", Flags["ShootBot/Enabled"])
-UI.CreateToggle(AimTab, "Ignore Teammates", "ShootBot/TeamCheck", Flags["ShootBot/TeamCheck"])
-UI.CreateNumericInput(AimTab, "Clicks Per Second", "ShootBot/CPS", Flags["ShootBot/CPS"], 5, 100, 5, "cps")
+-- ╔══════════════════════════════════════════════════════════════════╗
+-- ║  Targetting → Allowlist / Denylist / Priority Sub-Page           ║
+-- ╚══════════════════════════════════════════════════════════════════╝
+UI.CreateSection(AimListsPage, "Targeting Mode")
 
 do
-    local TargetArea = Instance.new("Frame")
-    TargetArea.Name = "TargetArea"
-    TargetArea.Size = UDim2.new(1, 0, 0, 200)
-    TargetArea.BackgroundTransparency = 1
-    TargetArea.Parent = AimTab
+    local modeCard = Instance.new("Frame")
+    modeCard.Size = UDim2.new(1, 0, 0, 64)
+    modeCard.BackgroundColor3 = UI_THEME.Element
+    modeCard.BorderSizePixel = 0
+    modeCard.Parent = AimListsPage
+    local mcCorner = Instance.new("UICorner"); mcCorner.CornerRadius = UDim.new(0, 6); mcCorner.Parent = modeCard
 
-    local HumanoidRoot = Instance.new("Frame")
-    HumanoidRoot.Name = "HumanoidRoot"
-    HumanoidRoot.Size = UDim2.fromOffset(100, 180)
-    HumanoidRoot.Position = UDim2.new(0.5, 0, 0.5, 0)
-    HumanoidRoot.AnchorPoint = Vector2.new(0.5, 0.5)
-    HumanoidRoot.BackgroundTransparency = 1
-    HumanoidRoot.Parent = TargetArea
+    local btnRow = Instance.new("Frame")
+    btnRow.Size = UDim2.new(1, -12, 0, 28)
+    btnRow.Position = UDim2.fromOffset(6, 6)
+    btnRow.BackgroundTransparency = 1
+    btnRow.Parent = modeCard
 
-    local function CreatePart(name, size, pos, flagKey)
-        local Part = Instance.new("TextButton")
-        Part.Name = name
-        Part.Size = size
-        Part.Position = pos
-        Part.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
-        Part.BackgroundTransparency = Flags["ShootBot/TargetParts"][flagKey] and 0 or 1
-        Part.BorderSizePixel = 0
-        Part.Text = ""
-        Part.Parent = HumanoidRoot
+    local btnLayout = Instance.new("UIListLayout")
+    btnLayout.FillDirection = Enum.FillDirection.Horizontal
+    btnLayout.Padding = UDim.new(0, 6)
+    btnLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    btnLayout.Parent = btnRow
 
-        local PartStroke = Instance.new("UIStroke")
-        PartStroke.Color = Color3.fromRGB(255, 255, 255)
-        PartStroke.Thickness = 1
-        PartStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-        PartStroke.Parent = Part
+    local denyModeBtn = Instance.new("TextButton")
+    denyModeBtn.LayoutOrder = 1
+    denyModeBtn.Size = UDim2.new(0.5, -3, 1, 0)
+    denyModeBtn.BorderSizePixel = 0
+    denyModeBtn.Text = "Target ALL (except Denylist)"
+    denyModeBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+    denyModeBtn.TextSize = 11
+    denyModeBtn.Parent = btnRow
+    local dmCorner = Instance.new("UICorner"); dmCorner.CornerRadius = UDim.new(0, 5); dmCorner.Parent = denyModeBtn
 
-        Part.MouseButton1Click:Connect(function()
-            Flags["ShootBot/TargetParts"][flagKey] = not Flags["ShootBot/TargetParts"][flagKey]
-            Part.BackgroundTransparency = Flags["ShootBot/TargetParts"][flagKey] and 0 or 1
-        end)
+    local allowModeBtn = Instance.new("TextButton")
+    allowModeBtn.LayoutOrder = 2
+    allowModeBtn.Size = UDim2.new(0.5, -3, 1, 0)
+    allowModeBtn.BorderSizePixel = 0
+    allowModeBtn.Text = "Target ONLY Allowlist"
+    allowModeBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+    allowModeBtn.TextSize = 11
+    allowModeBtn.Parent = btnRow
+    local amCorner = Instance.new("UICorner"); amCorner.CornerRadius = UDim.new(0, 5); amCorner.Parent = allowModeBtn
 
-        return Part
+    local modeDesc = Instance.new("TextLabel")
+    modeDesc.Size = UDim2.new(1, -16, 0, 22)
+    modeDesc.Position = UDim2.fromOffset(8, 38)
+    modeDesc.BackgroundTransparency = 1
+    modeDesc.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+    modeDesc.TextSize = 11
+    modeDesc.TextColor3 = UI_THEME.TextDark
+    modeDesc.TextXAlignment = Enum.TextXAlignment.Left
+    modeDesc.TextWrapped = true
+    modeDesc.Parent = modeCard
+
+    function UpdateTargettingModeUI()
+        local isAllow = (Flags["Aim/TargetListMode"] == "Allowlist")
+        denyModeBtn.BackgroundColor3 = (not isAllow) and UI_THEME.Accent or Color3.fromRGB(40, 40, 40)
+        denyModeBtn.TextColor3 = (not isAllow) and Color3.new(1, 1, 1) or UI_THEME.TextDark
+        allowModeBtn.BackgroundColor3 = isAllow and UI_THEME.Accent or Color3.fromRGB(40, 40, 40)
+        allowModeBtn.TextColor3 = isAllow and Color3.new(1, 1, 1) or UI_THEME.TextDark
+        if isAllow then
+            modeDesc.Text = "Only players or teams added to the Allowlist can be targeted. Everyone else is ignored."
+        else
+            modeDesc.Text = "All players can be targeted except those added to the Denylist (default, matches legacy configs)."
+        end
     end
 
-    local Head = CreatePart("Head", UDim2.fromOffset(30, 30), UDim2.new(0.5, 0, 0, 0), "Head")
-    Head.AnchorPoint = Vector2.new(0.5, 0)
-    local HeadCorner = Instance.new("UICorner", Head)
-    HeadCorner.CornerRadius = UDim.new(1, 0)
+    TrackConnection(denyModeBtn.MouseButton1Click:Connect(function()
+        Flags["Aim/TargetListMode"] = "Denylist"
+        USER_MODIFIED_FLAGS["Aim/TargetListMode"] = true
+        CachedTarget = nil
+        ClearAimLockState(false)
+        UpdateTargettingModeUI()
+    end))
 
-    local Torso = CreatePart("Torso", UDim2.fromOffset(40, 60), UDim2.new(0.5, 0, 0, 35), "Torso")
-    Torso.AnchorPoint = Vector2.new(0.5, 0)
+    TrackConnection(allowModeBtn.MouseButton1Click:Connect(function()
+        Flags["Aim/TargetListMode"] = "Allowlist"
+        USER_MODIFIED_FLAGS["Aim/TargetListMode"] = true
+        CachedTarget = nil
+        ClearAimLockState(false)
+        UpdateTargettingModeUI()
+    end))
 
-    local LeftArm = CreatePart("LeftArm", UDim2.fromOffset(20, 60), UDim2.new(0.5, -25, 0, 35), "LeftArm")
-    LeftArm.AnchorPoint = Vector2.new(1, 0)
+    UIState.Updaters["Aim/TargetListMode"] = function(val)
+        if val == "Allowlist" or val == "Denylist" then
+            Flags["Aim/TargetListMode"] = val
+        end
+        UpdateTargettingModeUI()
+    end
 
-    local RightArm = CreatePart("RightArm", UDim2.fromOffset(20, 60), UDim2.new(0.5, 25, 0, 35), "RightArm")
-    RightArm.AnchorPoint = Vector2.new(0, 0)
-
-    local LeftLeg = CreatePart("LeftLeg", UDim2.fromOffset(18, 70), UDim2.new(0.5, -2, 0, 100), "LeftLeg")
-    LeftLeg.AnchorPoint = Vector2.new(1, 0)
-
-    local RightLeg = CreatePart("RightLeg", UDim2.fromOffset(18, 70), UDim2.new(0.5, 2, 0, 100), "RightLeg")
-    RightLeg.AnchorPoint = Vector2.new(0, 0)
+    UpdateTargettingModeUI()
 end
+
+UI.CreateToggle(AimListsPage, "Auto-Denylist Friends / Connections", "Aim/AutoWhitelistFriends", Flags["Aim/AutoWhitelistFriends"], function(state)
+    if state then
+        task.spawn(function()
+            if not LocalPlayer then return end
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and p.UserId > 0 and LocalPlayer.UserId > 0 then
+                    pcall(function()
+                        if LocalPlayer:IsFriendsWith(p.UserId) then
+                            AdvancedPlayerPanelState.Whitelist[p.UserId] = true
+                        end
+                    end)
+                end
+            end
+            if type(UpdateTargettingListsUI) == "function" then
+                UpdateTargettingListsUI()
+            end
+        end)
+    end
+end)
+
+UI.CreateSection(AimListsPage, "Player Allowlist / Denylist")
+
+do
+    local searchBox = Instance.new("TextBox")
+    searchBox.Size = UDim2.new(1, 0, 0, 28)
+    searchBox.BackgroundColor3 = UI_THEME.Element
+    searchBox.BorderSizePixel = 0
+    searchBox.Text = ""
+    searchBox.PlaceholderText = "Search players by name or display name..."
+    searchBox.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+    searchBox.TextSize = 12
+    searchBox.TextColor3 = UI_THEME.Text
+    searchBox.PlaceholderColor3 = UI_THEME.TextDark
+    searchBox.ClearTextOnFocus = false
+    searchBox.Parent = AimListsPage
+    local sbCorner = Instance.new("UICorner"); sbCorner.CornerRadius = UDim.new(0, 6); sbCorner.Parent = searchBox
+
+    local filterRow = Instance.new("Frame")
+    filterRow.Size = UDim2.new(1, 0, 0, 26)
+    filterRow.BackgroundTransparency = 1
+    filterRow.Parent = AimListsPage
+    local fl = Instance.new("UIListLayout")
+    fl.FillDirection = Enum.FillDirection.Horizontal
+    fl.Padding = UDim.new(0, 5)
+    fl.SortOrder = Enum.SortOrder.LayoutOrder
+    fl.Parent = filterRow
+
+    local filterBtns = {}
+    local filterDefs = {
+        { id = "All",      label = "All" },
+        { id = "Allow",    label = "Allowlist" },
+        { id = "Deny",     label = "Denylist" },
+        { id = "Priority", label = "Priority ⭐" },
+    }
+    for i, fdef in ipairs(filterDefs) do
+        local fb = Instance.new("TextButton")
+        fb.LayoutOrder = i
+        fb.Size = UDim2.new(0.25, -4, 1, 0)
+        fb.BorderSizePixel = 0
+        fb.BackgroundColor3 = (fdef.id == "All") and UI_THEME.Accent or UI_THEME.Element
+        fb.Text = fdef.label
+        fb.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+        fb.TextSize = 11
+        fb.TextColor3 = (fdef.id == "All") and Color3.new(1, 1, 1) or UI_THEME.TextDark
+        fb.Parent = filterRow
+        local fc = Instance.new("UICorner"); fc.CornerRadius = UDim.new(0, 5); fc.Parent = fb
+        filterBtns[fdef.id] = fb
+        TrackConnection(fb.MouseButton1Click:Connect(function()
+            TargettingSubTabs.ListFilter = fdef.id
+            for fid, b in pairs(filterBtns) do
+                local active = (fid == fdef.id)
+                b.BackgroundColor3 = active and UI_THEME.Accent or UI_THEME.Element
+                b.TextColor3 = active and Color3.new(1, 1, 1) or UI_THEME.TextDark
+            end
+            if type(UpdateTargettingListsUI) == "function" then UpdateTargettingListsUI() end
+        end))
+    end
+
+    local playersListContainer = Instance.new("Frame")
+    playersListContainer.Name = "TargettingPlayersList"
+    playersListContainer.Size = UDim2.new(1, 0, 0, 0)
+    playersListContainer.AutomaticSize = Enum.AutomaticSize.Y
+    playersListContainer.BackgroundTransparency = 1
+    playersListContainer.Parent = AimListsPage
+    local plLayout = Instance.new("UIListLayout")
+    plLayout.Padding = UDim.new(0, 4)
+    plLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    plLayout.Parent = playersListContainer
+
+    UI.CreateSection(AimListsPage, "Team Allowlist / Denylist")
+
+    local teamsListContainer = Instance.new("Frame")
+    teamsListContainer.Name = "TargettingTeamsList"
+    teamsListContainer.Size = UDim2.new(1, 0, 0, 0)
+    teamsListContainer.AutomaticSize = Enum.AutomaticSize.Y
+    teamsListContainer.BackgroundTransparency = 1
+    teamsListContainer.Parent = AimListsPage
+    local tlLayout = Instance.new("UIListLayout")
+    tlLayout.Padding = UDim.new(0, 4)
+    tlLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    tlLayout.Parent = teamsListContainer
+
+    UI.CreateSection(AimListsPage, "Target Priority Order (⭐)")
+
+    local addPanel = Instance.new("Frame")
+    addPanel.Size = UDim2.new(1, 0, 0, 28)
+    addPanel.BackgroundTransparency = 1
+    addPanel.Parent = AimListsPage
+
+    local addInput = Instance.new("TextBox")
+    addInput.Size = UDim2.new(0.52, -4, 1, 0)
+    addInput.Position = UDim2.fromOffset(0, 0)
+    addInput.BackgroundColor3 = UI_THEME.Element
+    addInput.BorderSizePixel = 0
+    addInput.Text = ""
+    addInput.PlaceholderText = "Player or Team name..."
+    addInput.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+    addInput.TextSize = 12
+    addInput.TextColor3 = UI_THEME.Text
+    addInput.PlaceholderColor3 = UI_THEME.TextDark
+    addInput.Parent = addPanel
+    local aiCorner = Instance.new("UICorner"); aiCorner.CornerRadius = UDim.new(0, 5); aiCorner.Parent = addInput
+
+    local function makeAddBtn(text, posX, cb)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0.24, -4, 1, 0)
+        b.Position = UDim2.new(posX, 2, 0, 0)
+        b.BackgroundColor3 = UI_THEME.Element
+        b.BorderSizePixel = 0
+        b.Text = text
+        b.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+        b.TextSize = 11
+        b.TextColor3 = UI_THEME.Accent
+        b.Parent = addPanel
+        local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(0, 5); c.Parent = b
+        TrackConnection(b.MouseButton1Click:Connect(cb))
+    end
+
+    makeAddBtn("+ Player", 0.52, function()
+        local name = addInput.Text
+        if name and #name > 0 then
+            table.insert(AdvancedPlayerPanelState.PriorityList, { type = "Player", value = name })
+            addInput.Text = ""
+            if type(UpdateTargettingListsUI) == "function" then UpdateTargettingListsUI() end
+        end
+    end)
+    makeAddBtn("+ Team", 0.76, function()
+        local name = addInput.Text
+        if name and #name > 0 then
+            table.insert(AdvancedPlayerPanelState.PriorityList, { type = "Team", value = name })
+            addInput.Text = ""
+            if type(UpdateTargettingListsUI) == "function" then UpdateTargettingListsUI() end
+        end
+    end)
+
+    local priorityContainer = Instance.new("Frame")
+    priorityContainer.Name = "TargettingPriorityList"
+    priorityContainer.Size = UDim2.new(1, 0, 0, 0)
+    priorityContainer.AutomaticSize = Enum.AutomaticSize.Y
+    priorityContainer.BackgroundTransparency = 1
+    priorityContainer.Parent = AimListsPage
+    local prLayout = Instance.new("UIListLayout")
+    prLayout.Padding = UDim.new(0, 4)
+    prLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    prLayout.Parent = priorityContainer
+
+    TrackConnection(searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        TargettingSubTabs.SearchText = searchBox.Text:lower()
+        if type(UpdateTargettingListsUI) == "function" then UpdateTargettingListsUI() end
+    end))
+
+    function UpdateTargettingListsUI()
+        -- 1. Online Players
+        ClearFrame(playersListContainer)
+        local isLocalDNR = DNR(LocalPlayer)
+        local myChar = LocalPlayer.Character
+        local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar.PrimaryPart)
+        local q = TargettingSubTabs.SearchText or ""
+        local f = TargettingSubTabs.ListFilter or "All"
+        local shownCount = 0
+
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p == LocalPlayer then continue end
+            if not isLocalDNR and DNR(p) then continue end
+
+            local uName = p.Name or ""
+            local dName = p.DisplayName or uName
+            if q ~= "" and not string.find(uName:lower(), q, 1, true) and not string.find(dName:lower(), q, 1, true) then
+                continue
+            end
+
+            local pId = p.UserId
+            local teamName = p.Team and p.Team.Name
+            local isIndivDenied  = AdvancedPlayerPanelState.Whitelist[pId] == true
+            local isIndivAllowed = AdvancedPlayerPanelState.Blacklist[pId] == true
+            local isTeamDenied   = teamName and AdvancedPlayerPanelState.TeamWhitelist[teamName] == true
+            local isTeamAllowed  = teamName and AdvancedPlayerPanelState.TeamBlacklist[teamName] == true
+            local isEffDenied    = isIndivDenied or (isTeamDenied and not isIndivAllowed)
+            local isEffAllowed   = isIndivAllowed or (isTeamAllowed and not isIndivDenied)
+            local isPrio         = IsPlayerPrioritized(p)
+
+            if f == "Allow" and not isEffAllowed then continue end
+            if f == "Deny" and not isEffDenied then continue end
+            if f == "Priority" and not isPrio then continue end
+
+            shownCount = shownCount + 1
+            local distStr = ""
+            local tChar = p.Character
+            local tRoot = tChar and (tChar:FindFirstChild("HumanoidRootPart") or tChar.PrimaryPart)
+            if myRoot and tRoot then
+                distStr = string.format("%dm", math.floor((myRoot.Position - tRoot.Position).Magnitude))
+            end
+
+            local row = Instance.new("Frame")
+            row.Size = UDim2.new(1, 0, 0, 36)
+            row.BackgroundColor3 = isEffDenied and Color3.fromRGB(28, 56, 38)
+                                 or (isEffAllowed and Color3.fromRGB(64, 30, 34) or UI_THEME.Element)
+            row.BorderSizePixel = 0
+            row.Parent = playersListContainer
+            local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, -172, 1, 0)
+            lbl.Position = UDim2.fromOffset(10, 0)
+            lbl.BackgroundTransparency = 1
+            lbl.Text = distStr ~= "" and string.format("%s (@%s) · %s", dName, uName, distStr) or string.format("%s (@%s)", dName, uName)
+            lbl.FontFace = Font.fromName("Montserrat", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+            lbl.TextSize = 11
+            lbl.TextColor3 = UI_THEME.Text
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextTruncate = Enum.TextTruncate.AtEnd
+            lbl.Parent = row
+
+            local function makePill(text, xOffset, w, active, activeColor, cb)
+                local b = Instance.new("TextButton")
+                b.Size = UDim2.fromOffset(w, 24)
+                b.Position = UDim2.new(1, xOffset, 0.5, -12)
+                b.BackgroundColor3 = active and activeColor or Color3.fromRGB(42, 42, 42)
+                b.BorderSizePixel = 0
+                b.Text = text
+                b.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+                b.TextSize = 10
+                b.TextColor3 = active and Color3.new(1, 1, 1) or UI_THEME.TextDark
+                b.Parent = row
+                local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = b
+                TrackConnection(b.MouseButton1Click:Connect(cb))
+            end
+
+            makePill("Allow", -158, 50, isIndivAllowed, UI_THEME.Fail, function()
+                ToggleBlacklist(p)
+                UpdateTargettingListsUI()
+            end)
+            makePill("Deny", -104, 50, isIndivDenied, UI_THEME.Success, function()
+                ToggleWhitelist(p)
+                UpdateTargettingListsUI()
+            end)
+            makePill("★", -50, 42, isPrio, UI_THEME.Accent, function()
+                TogglePlayerPriority(p)
+                UpdateTargettingListsUI()
+            end)
+        end
+
+        if shownCount == 0 then
+            local empty = Instance.new("TextLabel")
+            empty.Size = UDim2.new(1, 0, 0, 26)
+            empty.BackgroundTransparency = 1
+            empty.Text = "No matching players online."
+            empty.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Italic)
+            empty.TextSize = 11
+            empty.TextColor3 = UI_THEME.TextDark
+            empty.Parent = playersListContainer
+        end
+
+        -- 2. Teams
+        ClearFrame(teamsListContainer)
+        local okTeams, teamList = pcall(function() return game:GetService("Teams"):GetTeams() end)
+        if okTeams and teamList and #teamList > 0 then
+            for _, team in ipairs(teamList) do
+                local tName = team.Name
+                local isTDenied  = AdvancedPlayerPanelState.TeamWhitelist[tName] == true
+                local isTAllowed = AdvancedPlayerPanelState.TeamBlacklist[tName] == true
+                local isTPrio    = IsTeamPrioritized(tName)
+
+                local row = Instance.new("Frame")
+                row.Size = UDim2.new(1, 0, 0, 32)
+                row.BackgroundColor3 = isTDenied and Color3.fromRGB(28, 56, 38)
+                                     or (isTAllowed and Color3.fromRGB(64, 30, 34) or UI_THEME.Element)
+                row.BorderSizePixel = 0
+                row.Parent = teamsListContainer
+                local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
+
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, -172, 1, 0)
+                lbl.Position = UDim2.fromOffset(10, 0)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = string.format("%s [%d]", tName, #team:GetPlayers())
+                lbl.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+                lbl.TextSize = 11
+                lbl.TextColor3 = team.TeamColor.Color
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.TextTruncate = Enum.TextTruncate.AtEnd
+                lbl.Parent = row
+
+                local function makeTeamPill(text, xOffset, w, active, activeColor, cb)
+                    local b = Instance.new("TextButton")
+                    b.Size = UDim2.fromOffset(w, 22)
+                    b.Position = UDim2.new(1, xOffset, 0.5, -11)
+                    b.BackgroundColor3 = active and activeColor or Color3.fromRGB(42, 42, 42)
+                    b.BorderSizePixel = 0
+                    b.Text = text
+                    b.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+                    b.TextSize = 10
+                    b.TextColor3 = active and Color3.new(1, 1, 1) or UI_THEME.TextDark
+                    b.Parent = row
+                    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = b
+                    TrackConnection(b.MouseButton1Click:Connect(cb))
+                end
+
+                makeTeamPill("Allow", -158, 50, isTAllowed, UI_THEME.Fail, function()
+                    ToggleTeamBlacklist(tName)
+                    UpdateTargettingListsUI()
+                end)
+                makeTeamPill("Deny", -104, 50, isTDenied, UI_THEME.Success, function()
+                    ToggleTeamWhitelist(tName)
+                    UpdateTargettingListsUI()
+                end)
+                makeTeamPill("★", -50, 42, isTPrio, UI_THEME.Accent, function()
+                    ToggleTeamPriority(tName)
+                    UpdateTargettingListsUI()
+                end)
+            end
+        else
+            local empty = Instance.new("TextLabel")
+            empty.Size = UDim2.new(1, 0, 0, 24)
+            empty.BackgroundTransparency = 1
+            empty.Text = "No teams in this experience."
+            empty.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Italic)
+            empty.TextSize = 11
+            empty.TextColor3 = UI_THEME.TextDark
+            empty.Parent = teamsListContainer
+        end
+
+        -- 3. Priority List
+        ClearFrame(priorityContainer)
+        local pList = AdvancedPlayerPanelState.PriorityList or {}
+        if #pList == 0 then
+            local empty = Instance.new("TextLabel")
+            empty.Size = UDim2.new(1, 0, 0, 24)
+            empty.BackgroundTransparency = 1
+            empty.Text = "Priority list is empty."
+            empty.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Italic)
+            empty.TextSize = 11
+            empty.TextColor3 = UI_THEME.TextDark
+            empty.Parent = priorityContainer
+        else
+            for idx, item in ipairs(pList) do
+                local row = Instance.new("Frame")
+                row.Size = UDim2.new(1, 0, 0, 28)
+                row.BackgroundColor3 = UI_THEME.Element
+                row.BorderSizePixel = 0
+                row.Parent = priorityContainer
+                local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 5); rc.Parent = row
+
+                local icon = item.type == "Player" and "👤" or "👥"
+                local lbl = Instance.new("TextLabel")
+                lbl.Size = UDim2.new(1, -100, 1, 0)
+                lbl.Position = UDim2.fromOffset(10, 0)
+                lbl.BackgroundTransparency = 1
+                lbl.Text = string.format("%d. %s  %s", idx, icon, tostring(item.value))
+                lbl.FontFace = Font.fromName("Montserrat", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
+                lbl.TextSize = 11
+                lbl.TextColor3 = UI_THEME.Text
+                lbl.TextXAlignment = Enum.TextXAlignment.Left
+                lbl.Parent = row
+
+                local function makeRowBtn(text, xOffset, cb)
+                    local b = Instance.new("TextButton")
+                    b.Size = UDim2.fromOffset(22, 22)
+                    b.Position = UDim2.new(1, xOffset, 0.5, -11)
+                    b.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+                    b.BorderSizePixel = 0
+                    b.Text = text
+                    b.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+                    b.TextSize = 10
+                    b.TextColor3 = UI_THEME.Text
+                    b.Parent = row
+                    local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 4); bc.Parent = b
+                    TrackConnection(b.MouseButton1Click:Connect(cb))
+                end
+
+                if idx > 1 then
+                    makeRowBtn("▲", -80, function()
+                        pList[idx], pList[idx - 1] = pList[idx - 1], pList[idx]
+                        UpdateTargettingListsUI()
+                    end)
+                end
+                if idx < #pList then
+                    makeRowBtn("▼", -54, function()
+                        pList[idx], pList[idx + 1] = pList[idx + 1], pList[idx]
+                        UpdateTargettingListsUI()
+                    end)
+                end
+                makeRowBtn("×", -28, function()
+                    table.remove(pList, idx)
+                    UpdateTargettingListsUI()
+                end)
+            end
+        end
+    end
+
+    TrackThread(task.spawn(function()
+        while task.wait(0.75) do
+            if UIState.Visible and UIState.CurrentTab == "Targetting" and TargettingSubTabs.Active == "Lists" then
+                pcall(UpdateTargettingListsUI)
+            end
+        end
+    end))
+end
+
+UI.CreateSection(AimListsPage, "Rules for Allowlisted / Priority Targets")
+UI.CreateToggle(AimListsPage, "Target Allowed Through Terrain", "Aim/TargetBlacklistedThroughTerrain", Flags["Aim/TargetBlacklistedThroughTerrain"])
+UI.CreateToggle(AimListsPage, "Bypass Priority If Occluded/Far", "Aim/BypassBlacklistPriorityIfOccludedOrFar", Flags["Aim/BypassBlacklistPriorityIfOccludedOrFar"])
+UI.CreateNumericInput(AimListsPage, "Bypass Distance", "Aim/BlacklistBypassDistance", Flags["Aim/BlacklistBypassDistance"], 0, 10000, 10, "studs")
+
+-- ╔══════════════════════════════════════════════════════════════════╗
+-- ║  Targetting → Visuals Sub-Page                                   ║
+-- ╚══════════════════════════════════════════════════════════════════╝
+UI.CreateSection(AimVisualsPage, "Tracking Overlays")
+UI.CreateToggle(AimVisualsPage, "Show Tracking Indicator Dots", "Aim/ShowAssistDots", Flags["Aim/ShowAssistDots"])
+UI.CreateToggle(AimVisualsPage, "Show FOV Circle", "Aim/FOV/ShowCircle", Flags["Aim/FOV/ShowCircle"])
+
+UI.CreateSection(AimVisualsPage, "Player Target Hitbox & Lock-On")
+UI.CreateToggle(AimVisualsPage, "Player Outlines (Hitbox)", "ESP/PlayerOutlines", Flags["ESP/PlayerOutlines"], function(state)
+    if not state then
+        local players = GetPlayersCache()
+        for i = 1, #players do
+            pcall(RemovePlayerOutlines, players[i])
+        end
+        table.clear(PlayerOutlineObjects)
+        ActiveHighlightCount = 0
+        LastLockedPlayer = nil
+    end
+end)
+UI.CreateColorPicker(AimVisualsPage, "Player Outline Color", "ESP/PlayerOutlineColor", DEFAULT_FLAGS["ESP/PlayerOutlineColor"], function()
+    RefreshPlayerOutlineColors()
+end)
+UI.CreateColorPicker(AimVisualsPage, "Target Lock-On Indicator Color", "ESP/PlayerLockColor", DEFAULT_FLAGS["ESP/PlayerLockColor"], function()
+    RefreshPlayerOutlineColors()
+end)
+
+UI.CreateSection(AimVisualsPage, "Non-Player & Workspace Target ESP")
+UI.CreateToggle(AimVisualsPage, "Highlight Humanoids", "Visuals/HighlightWorldHumanoids", Flags["Visuals/HighlightWorldHumanoids"], function()
+    if WorkspaceTracker and WorkspaceTracker.UpdateVisualIndicators then
+        WorkspaceTracker.UpdateVisualIndicators(os.clock(), true)
+    end
+end)
+UI.CreateSlider(AimVisualsPage, "Humanoid Detection Distance", "Visuals/WorldHumanoidDistance", Flags["Visuals/WorldHumanoidDistance"], 25, 5000, 25, "studs", function()
+    if WorkspaceTracker then
+        if WorkspaceTracker.ForceRefreshWorldHumanoids then
+            WorkspaceTracker.ForceRefreshWorldHumanoids()
+        end
+        if WorkspaceTracker.UpdateVisualIndicators then
+            WorkspaceTracker.UpdateVisualIndicators(os.clock(), true)
+        end
+    end
+end)
+UI.CreateColorPicker(AimVisualsPage, "Humanoid Highlight / Label Color", "Visuals/WorldHumanoidColor", DEFAULT_FLAGS["Visuals/WorldHumanoidColor"], function()
+    if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
+        WorkspaceTracker.RefreshIndicatorColors()
+    end
+end)
+UI.CreateToggle(AimVisualsPage, "Highlight Tracked Workspace Items", "Visuals/HighlightWorkspaceTargets", Flags["Visuals/HighlightWorkspaceTargets"], function()
+    if WorkspaceTracker and WorkspaceTracker.UpdateVisualIndicators then
+        WorkspaceTracker.UpdateVisualIndicators(os.clock(), true)
+    end
+end)
+UI.CreateColorPicker(AimVisualsPage, "Workspace Target Highlight / Label Color", "Visuals/WorkspaceTargetColor", DEFAULT_FLAGS["Visuals/WorkspaceTargetColor"], function()
+    if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
+        WorkspaceTracker.RefreshIndicatorColors()
+    end
+end)
+UI.CreateColorPicker(AimVisualsPage, "Target Lock-On Indicator / Label Color", "Visuals/TargetLockColor", DEFAULT_FLAGS["Visuals/TargetLockColor"], function()
+    if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
+        WorkspaceTracker.RefreshIndicatorColors()
+    end
+end)
+UI.CreateSlider(AimVisualsPage, "Indicator / Label Opacity", "Visuals/NonPlayerIndicatorOpacity", Flags["Visuals/NonPlayerIndicatorOpacity"], 0, 100, 5, "%", function(val)
+    Flags["Visuals/IndicatorOpacity"] = val
+    USER_MODIFIED_FLAGS["Visuals/IndicatorOpacity"] = true
+    if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorOpacities then
+        WorkspaceTracker.RefreshIndicatorOpacities()
+    end
+end)
+UIState.Updaters["Visuals/IndicatorOpacity"] = UIState.Updaters["Visuals/NonPlayerIndicatorOpacity"]
+UIState.Updaters["Visuals/NonPlayerNametagOpacity"] = UIState.Updaters["Visuals/NonPlayerIndicatorOpacity"]
+UIState.Updaters["Visuals/PlayerOutlineColor"] = UIState.Updaters["ESP/PlayerOutlineColor"]
+UIState.Updaters["Visuals/PlayerLockColor"] = UIState.Updaters["ESP/PlayerLockColor"]
+UIState.Updaters["Visuals/PlayerTargetLockColor"] = UIState.Updaters["ESP/PlayerLockColor"]
+UIState.Updaters["ESP/PlayerTargetLockColor"] = UIState.Updaters["ESP/PlayerLockColor"]
 
 UI.CreateSection(VisualsTab, "Other-Player ESP Elements")
 UI.CreateToggle(VisualsTab, "Enable ESP", "ESP/Enabled", Flags["ESP/Enabled"], function(state)
     if not state then
-
         for _, player in ipairs(Players:GetPlayers()) do
              RemovePlayerOutlines(player)
         end
@@ -17431,76 +17659,6 @@ UI.CreateToggle(VisualsTab, "Draw Equipped Item", "ESP/ShowEquipped", Flags["ESP
 UI.CreateNumericInput(VisualsTab, "Nametag Opacity", "ESP/NametagOpacity", Flags["ESP/NametagOpacity"], 0, 100, 5, "%", function(val)
     UpdateAllNametagOpacities()
 end)
-
-UI.CreateToggle(VisualsTab, "Player Outlines (Hitbox)", "ESP/PlayerOutlines", Flags["ESP/PlayerOutlines"], function(state)
-
-    if not state then
-        local players = GetPlayersCache()
-        for i = 1, #players do
-            pcall(RemovePlayerOutlines, players[i])
-        end
-        table.clear(PlayerOutlineObjects)
-        ActiveHighlightCount = 0
-        LastLockedPlayer = nil
-    end
-end)
-UI.CreateColorPicker(VisualsTab, "Player Outline Color", "ESP/PlayerOutlineColor", DEFAULT_FLAGS["ESP/PlayerOutlineColor"], function()
-    RefreshPlayerOutlineColors()
-end)
-UI.CreateColorPicker(VisualsTab, "Target Lock-On Indicator Color", "ESP/PlayerLockColor", DEFAULT_FLAGS["ESP/PlayerLockColor"], function()
-    RefreshPlayerOutlineColors()
-end)
-
-UI.CreateSection(VisualsTab, "Non-Player & Workspace Target ESP")
-UI.CreateToggle(VisualsTab, "Highlight Humanoids", "Visuals/HighlightWorldHumanoids", Flags["Visuals/HighlightWorldHumanoids"], function()
-    if WorkspaceTracker and WorkspaceTracker.UpdateVisualIndicators then
-        WorkspaceTracker.UpdateVisualIndicators(os.clock(), true)
-    end
-end)
-UI.CreateSlider(VisualsTab, "Humanoid Detection Distance", "Visuals/WorldHumanoidDistance", Flags["Visuals/WorldHumanoidDistance"], 25, 5000, 25, "studs", function()
-    if WorkspaceTracker then
-        if WorkspaceTracker.ForceRefreshWorldHumanoids then
-            WorkspaceTracker.ForceRefreshWorldHumanoids()
-        end
-        if WorkspaceTracker.UpdateVisualIndicators then
-            WorkspaceTracker.UpdateVisualIndicators(os.clock(), true)
-        end
-    end
-end)
-UI.CreateColorPicker(VisualsTab, "Humanoid Highlight / Label Color", "Visuals/WorldHumanoidColor", DEFAULT_FLAGS["Visuals/WorldHumanoidColor"], function()
-    if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
-        WorkspaceTracker.RefreshIndicatorColors()
-    end
-end)
-UI.CreateToggle(VisualsTab, "Highlight Tracked Workspace Items", "Visuals/HighlightWorkspaceTargets", Flags["Visuals/HighlightWorkspaceTargets"], function()
-    if WorkspaceTracker and WorkspaceTracker.UpdateVisualIndicators then
-        WorkspaceTracker.UpdateVisualIndicators(os.clock(), true)
-    end
-end)
-UI.CreateColorPicker(VisualsTab, "Workspace Target Highlight / Label Color", "Visuals/WorkspaceTargetColor", DEFAULT_FLAGS["Visuals/WorkspaceTargetColor"], function()
-    if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
-        WorkspaceTracker.RefreshIndicatorColors()
-    end
-end)
-UI.CreateColorPicker(VisualsTab, "Target Lock-On Indicator / Label Color", "Visuals/TargetLockColor", DEFAULT_FLAGS["Visuals/TargetLockColor"], function()
-    if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
-        WorkspaceTracker.RefreshIndicatorColors()
-    end
-end)
-
-UI.CreateSlider(VisualsTab, "Indicator / Label Opacity", "Visuals/NonPlayerIndicatorOpacity", Flags["Visuals/NonPlayerIndicatorOpacity"], 0, 100, 5, "%", function(val)
-    Flags["Visuals/IndicatorOpacity"] = val
-    USER_MODIFIED_FLAGS["Visuals/IndicatorOpacity"] = true
-    if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorOpacities then
-        WorkspaceTracker.RefreshIndicatorOpacities()
-    end
-end)
-UIState.Updaters["Visuals/IndicatorOpacity"] = UIState.Updaters["Visuals/NonPlayerIndicatorOpacity"]
-UIState.Updaters["Visuals/NonPlayerNametagOpacity"] = UIState.Updaters["Visuals/NonPlayerIndicatorOpacity"]
-UIState.Updaters["Visuals/PlayerOutlineColor"] = UIState.Updaters["ESP/PlayerOutlineColor"]
-UIState.Updaters["Visuals/PlayerLockColor"] = UIState.Updaters["ESP/PlayerLockColor"]
-UIState.Updaters["Visuals/PlayerTargetLockColor"] = UIState.Updaters["ESP/PlayerLockColor"]
-UIState.Updaters["ESP/PlayerTargetLockColor"] = UIState.Updaters["ESP/PlayerLockColor"]
 
 UI.CreateSection(VisualsTab, "Local UI Elements")
 UI.CreateToggle(VisualsTab, "Show Performance Panel", "LocalUI/PerformancePanel", Flags["LocalUI/PerformancePanel"], function(state)
@@ -18194,7 +18352,7 @@ do
     smLabel.Size = UDim2.fromScale(1, 1)
     smLabel.BackgroundTransparency = 1
     smLabel.Text = SAFE_MODE
-        and "✓  Safe Mode: ON  — Tracking & Input Simulation disabled"
+        and "✓  Safe Mode: ON  — Tracking disabled"
         or  "⚠  Safe Mode: OFF — All features active (set at script top)"
     smLabel.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
     smLabel.TextSize = 10
@@ -19698,92 +19856,6 @@ function UnifiedHeartbeat(dt)
     end
 end
 
-local shootBotThread = task.spawn(function()
-    while Sp3arParvus.Active do
-        local enabled = Flags["ShootBot/Enabled"]
-        local cps = Flags["ShootBot/CPS"]
-
-        if enabled and not SAFE_MODE and type(isrbxactive) == "function" and isrbxactive() and type(mouse1press) == "function" and type(mouse1release) == "function" then
-            local targetPart = Mouse.Target
-            if targetPart then
-
-                local character = targetPart.Parent
-                while character and character ~= game do
-                    if character:IsA("Model") and Players:GetPlayerFromCharacter(character) then
-                        break
-                    end
-                    character = character.Parent
-                end
-
-                local player = character and character ~= game and Players:GetPlayerFromCharacter(character)
-
-                if player and player ~= LocalPlayer and InEnemyTeam(Flags["ShootBot/TeamCheck"], player) and GetCharacter(player) then
-                    local targetParts = Flags["ShootBot/TargetParts"]
-                    local anySelected = false
-                    for _, selected in pairs(targetParts) do
-                        if selected then anySelected = true break end
-                    end
-
-                    local shouldFire = false
-                    if not anySelected then
-
-                        shouldFire = true
-                    else
-
-                        local bodyPart = nil
-                        if targetPart.Parent == character then
-                            bodyPart = targetPart
-                        else
-
-                            local accessory = targetPart:FindFirstAncestorOfClass("Accessory")
-                            if accessory then
-                                local handle = accessory:FindFirstChild("Handle") or targetPart
-                                local weld = handle:FindFirstChild("AccessoryWeld") or handle:FindFirstChildOfClass("Weld")
-                                if weld and weld.Part1 and weld.Part1:IsDescendantOf(character) then
-                                    bodyPart = weld.Part1
-                                end
-                            else
-
-                                local tool = targetPart:FindFirstAncestorOfClass("Tool")
-                                if tool then
-                                    bodyPart = character:FindFirstChild("RightHand") or character:FindFirstChild("Right Arm")
-                                end
-                            end
-                        end
-
-                        if bodyPart then
-                            local name = bodyPart.Name
-                            if targetParts.Head and name == "Head" then
-                                shouldFire = true
-                            elseif targetParts.Torso and (name == "UpperTorso" or name == "LowerTorso" or name == "Torso" or name == "HumanoidRootPart") then
-                                shouldFire = true
-                            elseif targetParts.LeftArm and (name == "LeftUpperArm" or name == "LeftLowerArm" or name == "LeftHand" or name == "Left Arm") then
-                                shouldFire = true
-                            elseif targetParts.RightArm and (name == "RightUpperArm" or name == "RightLowerArm" or name == "RightHand" or name == "Right Arm") then
-                                shouldFire = true
-                            elseif targetParts.LeftLeg and (name == "LeftUpperLeg" or name == "LeftLowerLeg" or name == "LeftFoot" or name == "Left Leg") then
-                                shouldFire = true
-                            elseif targetParts.RightLeg and (name == "RightUpperLeg" or name == "RightLowerLeg" or name == "RightFoot" or name == "Right Leg") then
-                                shouldFire = true
-                            end
-                        end
-                    end
-
-                    if shouldFire then
-                        mouse1press()
-                        task.wait(1 / cps / 2)
-                        mouse1release()
-                        task.wait(1 / cps / 2)
-                        continue
-                    end
-                end
-            end
-        end
-        task.wait()
-    end
-end)
-TrackThread(shootBotThread)
-
 TrackConnection(RunService.Heartbeat:Connect(UnifiedHeartbeat))
 
 createHoverHighlight()
@@ -19800,10 +19872,10 @@ print(string.format("[Sp3arParvus v%s] Developer tool loaded successfully!", VER
 if SAFE_MODE then
     UI.Notify(
         string.format("Sp3arParvus v%s — Safe Mode", VERSION),
-        "Safe Mode is ACTIVE. Camera Tracking, Input Simulation, and position-jump features are disabled. " ..
+        "Safe Mode is ACTIVE. Camera Tracking and position-jump features are disabled. " ..
         "Set SAFE_MODE = false at the script top to re-enable them."
     )
-    print(string.format("[Sp3arParvus v%s] ✓ SAFE MODE active — Camera Tracking and Input Simulation are OFF", VERSION))
+    print(string.format("[Sp3arParvus v%s] ✓ SAFE MODE active — Camera Tracking is OFF", VERSION))
 else
     UI.Notify(
         string.format("Sp3arParvus v%s", VERSION),
@@ -19813,11 +19885,10 @@ else
             Flags["ESP/Enabled"] and "ON" or "OFF"
         )
     )
-    print(string.format("[Sp3arParvus v%s] Camera Tracking: %s | ESP: %s | Input Sim: %s",
+    print(string.format("[Sp3arParvus v%s] Camera Tracking: %s | ESP: %s",
         VERSION,
         Flags["Aim/AimLock"] and "ON" or "OFF",
-        Flags["ESP/Enabled"] and "ON" or "OFF",
-        Flags["ShootBot/Enabled"] and "ON" or "OFF"
+        Flags["ESP/Enabled"] and "ON" or "OFF"
     ))
 end
 print(string.format("[Sp3arParvus v%s] Br3ak3r: %s", VERSION, Flags["Br3ak3r/Enabled"] and "ON" or "OFF"))
