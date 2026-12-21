@@ -101,7 +101,7 @@ local Flags = {
     ["Aim/PrioritizePlayers"] = true,
     ["Aim/PrioritizePlayerHumanoids"] = true,
     ["Aim/Priority"] = "Head",
-    ["Aim/TargetBlacklistedThroughTerrain"] = true,
+    ["Aim/TargetBlacklistedThroughTerrain"] = false,
     ["Aim/BypassBlacklistPriorityIfOccludedOrFar"] = false,
     ["Aim/BlacklistBypassDistance"] = 200,
     ["Aim/TargetListMode"] = "Denylist",
@@ -16869,8 +16869,7 @@ do
 
     local defs = {
         { id = "Tracking", label = "Tracking" },
-        { id = "Lists",    label = "Allow / Deny" },
-        { id = "Visuals",  label = "Visuals" },
+        { id = "Lists",    label = "Target / Ignore" },
     }
     for i, def in ipairs(defs) do
         local btn = Instance.new("TextButton")
@@ -16893,12 +16892,10 @@ do
 
     makeSubPage("Tracking")
     makeSubPage("Lists")
-    makeSubPage("Visuals")
 end
 
 local AimTrackingPage = TargettingSubTabs.Pages.Tracking
 local AimListsPage    = TargettingSubTabs.Pages.Lists
-local AimVisualsPage  = TargettingSubTabs.Pages.Visuals
 
 -- ╔══════════════════════════════════════════════════════════════════╗
 -- ║  Targetting → Tracking Sub-Page                                  ║
@@ -17046,7 +17043,7 @@ do
 end
 
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║  Targetting → Allowlist / Denylist / Priority Sub-Page           ║
+-- ║  Targetting → Target / Ignore / Priority Sub-Page               ║
 -- ╚══════════════════════════════════════════════════════════════════╝
 UI.CreateSection(AimListsPage, "Targeting Mode")
 
@@ -17074,7 +17071,7 @@ do
     denyModeBtn.LayoutOrder = 1
     denyModeBtn.Size = UDim2.new(0.5, -3, 1, 0)
     denyModeBtn.BorderSizePixel = 0
-    denyModeBtn.Text = "Target ALL (except Denylist)"
+    denyModeBtn.Text = "Target ALL (except Ignored)"
     denyModeBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
     denyModeBtn.TextSize = 11
     denyModeBtn.Parent = btnRow
@@ -17084,7 +17081,7 @@ do
     allowModeBtn.LayoutOrder = 2
     allowModeBtn.Size = UDim2.new(0.5, -3, 1, 0)
     allowModeBtn.BorderSizePixel = 0
-    allowModeBtn.Text = "Target ONLY Allowlist"
+    allowModeBtn.Text = "Target ONLY Selected"
     allowModeBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
     allowModeBtn.TextSize = 11
     allowModeBtn.Parent = btnRow
@@ -17108,9 +17105,9 @@ do
         allowModeBtn.BackgroundColor3 = isAllow and UI_THEME.Accent or Color3.fromRGB(40, 40, 40)
         allowModeBtn.TextColor3 = isAllow and Color3.new(1, 1, 1) or UI_THEME.TextDark
         if isAllow then
-            modeDesc.Text = "Only players or teams added to the Allowlist can be targeted. Everyone else is ignored."
+            modeDesc.Text = "Only players or teams marked as Target will be tracked. Everyone else is ignored."
         else
-            modeDesc.Text = "All players can be targeted except those added to the Denylist (default, matches legacy configs)."
+            modeDesc.Text = "All players will be tracked except those marked as Ignore (default, matches legacy configs)."
         end
     end
 
@@ -17140,7 +17137,7 @@ do
     UpdateTargettingModeUI()
 end
 
-UI.CreateToggle(AimListsPage, "Auto-Denylist Friends / Connections", "Aim/AutoWhitelistFriends", Flags["Aim/AutoWhitelistFriends"], function(state)
+UI.CreateToggle(AimListsPage, "Auto-Ignore Friends / Connections", "Aim/AutoWhitelistFriends", Flags["Aim/AutoWhitelistFriends"], function(state)
     if state then
         task.spawn(function()
             if not LocalPlayer then return end
@@ -17160,7 +17157,7 @@ UI.CreateToggle(AimListsPage, "Auto-Denylist Friends / Connections", "Aim/AutoWh
     end
 end)
 
-UI.CreateSection(AimListsPage, "Player Allowlist / Denylist")
+UI.CreateSection(AimListsPage, "Players (Target / Ignore)")
 
 do
     local searchBox = Instance.new("TextBox")
@@ -17190,8 +17187,8 @@ do
     local filterBtns = {}
     local filterDefs = {
         { id = "All",      label = "All" },
-        { id = "Allow",    label = "Allowlist" },
-        { id = "Deny",     label = "Denylist" },
+        { id = "Allow",    label = "Target" },
+        { id = "Deny",     label = "Ignore" },
         { id = "Priority", label = "Priority ⭐" },
     }
     for i, fdef in ipairs(filterDefs) do
@@ -17229,7 +17226,7 @@ do
     plLayout.SortOrder = Enum.SortOrder.LayoutOrder
     plLayout.Parent = playersListContainer
 
-    UI.CreateSection(AimListsPage, "Team Allowlist / Denylist")
+    UI.CreateSection(AimListsPage, "Teams (Target / Ignore)")
 
     local teamsListContainer = Instance.new("Frame")
     teamsListContainer.Name = "TargettingTeamsList"
@@ -17388,11 +17385,11 @@ do
                 TrackConnection(b.MouseButton1Click:Connect(cb))
             end
 
-            makePill("Allow", -158, 50, isIndivAllowed, UI_THEME.Fail, function()
+            makePill("Target", -158, 50, isIndivAllowed, UI_THEME.Fail, function()
                 ToggleBlacklist(p)
                 UpdateTargettingListsUI()
             end)
-            makePill("Deny", -104, 50, isIndivDenied, UI_THEME.Success, function()
+            makePill("Ignore", -104, 50, isIndivDenied, UI_THEME.Success, function()
                 ToggleWhitelist(p)
                 UpdateTargettingListsUI()
             end)
@@ -17458,11 +17455,11 @@ do
                     TrackConnection(b.MouseButton1Click:Connect(cb))
                 end
 
-                makeTeamPill("Allow", -158, 50, isTAllowed, UI_THEME.Fail, function()
+                makeTeamPill("Target", -158, 50, isTAllowed, UI_THEME.Fail, function()
                     ToggleTeamBlacklist(tName)
                     UpdateTargettingListsUI()
                 end)
-                makeTeamPill("Deny", -104, 50, isTDenied, UI_THEME.Success, function()
+                makeTeamPill("Ignore", -104, 50, isTDenied, UI_THEME.Success, function()
                     ToggleTeamWhitelist(tName)
                     UpdateTargettingListsUI()
                 end)
@@ -17559,20 +17556,20 @@ do
     end))
 end
 
-UI.CreateSection(AimListsPage, "Rules for Allowlisted / Priority Targets")
-UI.CreateToggle(AimListsPage, "Target Allowed Through Terrain", "Aim/TargetBlacklistedThroughTerrain", Flags["Aim/TargetBlacklistedThroughTerrain"])
+UI.CreateSection(AimListsPage, "Rules for Targeted / Priority Players")
+UI.CreateToggle(AimListsPage, "Target Flagged Through Terrain", "Aim/TargetBlacklistedThroughTerrain", Flags["Aim/TargetBlacklistedThroughTerrain"])
 UI.CreateToggle(AimListsPage, "Bypass Priority If Occluded/Far", "Aim/BypassBlacklistPriorityIfOccludedOrFar", Flags["Aim/BypassBlacklistPriorityIfOccludedOrFar"])
 UI.CreateNumericInput(AimListsPage, "Bypass Distance", "Aim/BlacklistBypassDistance", Flags["Aim/BlacklistBypassDistance"], 0, 10000, 10, "studs")
 
 -- ╔══════════════════════════════════════════════════════════════════╗
--- ║  Targetting → Visuals Sub-Page                                   ║
+-- ║  Targetting → Visuals (underneath Tracking)                      ║
 -- ╚══════════════════════════════════════════════════════════════════╝
-UI.CreateSection(AimVisualsPage, "Tracking Overlays")
-UI.CreateToggle(AimVisualsPage, "Show Tracking Indicator Dots", "Aim/ShowAssistDots", Flags["Aim/ShowAssistDots"])
-UI.CreateToggle(AimVisualsPage, "Show FOV Circle", "Aim/FOV/ShowCircle", Flags["Aim/FOV/ShowCircle"])
+UI.CreateSection(AimTrackingPage, "Tracking Overlays")
+UI.CreateToggle(AimTrackingPage, "Show Tracking Indicator Dots", "Aim/ShowAssistDots", Flags["Aim/ShowAssistDots"])
+UI.CreateToggle(AimTrackingPage, "Show FOV Circle", "Aim/FOV/ShowCircle", Flags["Aim/FOV/ShowCircle"])
 
-UI.CreateSection(AimVisualsPage, "Player Target Hitbox & Lock-On")
-UI.CreateToggle(AimVisualsPage, "Player Outlines (Hitbox)", "ESP/PlayerOutlines", Flags["ESP/PlayerOutlines"], function(state)
+UI.CreateSection(AimTrackingPage, "Player Target Hitbox & Lock-On")
+UI.CreateToggle(AimTrackingPage, "Player Outlines (Hitbox)", "ESP/PlayerOutlines", Flags["ESP/PlayerOutlines"], function(state)
     if not state then
         local players = GetPlayersCache()
         for i = 1, #players do
@@ -17583,20 +17580,20 @@ UI.CreateToggle(AimVisualsPage, "Player Outlines (Hitbox)", "ESP/PlayerOutlines"
         LastLockedPlayer = nil
     end
 end)
-UI.CreateColorPicker(AimVisualsPage, "Player Outline Color", "ESP/PlayerOutlineColor", DEFAULT_FLAGS["ESP/PlayerOutlineColor"], function()
+UI.CreateColorPicker(AimTrackingPage, "Player Outline Color", "ESP/PlayerOutlineColor", DEFAULT_FLAGS["ESP/PlayerOutlineColor"], function()
     RefreshPlayerOutlineColors()
 end)
-UI.CreateColorPicker(AimVisualsPage, "Target Lock-On Indicator Color", "ESP/PlayerLockColor", DEFAULT_FLAGS["ESP/PlayerLockColor"], function()
+UI.CreateColorPicker(AimTrackingPage, "Target Lock-On Indicator Color", "ESP/PlayerLockColor", DEFAULT_FLAGS["ESP/PlayerLockColor"], function()
     RefreshPlayerOutlineColors()
 end)
 
-UI.CreateSection(AimVisualsPage, "Non-Player & Workspace Target ESP")
-UI.CreateToggle(AimVisualsPage, "Highlight Humanoids", "Visuals/HighlightWorldHumanoids", Flags["Visuals/HighlightWorldHumanoids"], function()
+UI.CreateSection(AimTrackingPage, "Non-Player & Workspace Target ESP")
+UI.CreateToggle(AimTrackingPage, "Highlight Humanoids", "Visuals/HighlightWorldHumanoids", Flags["Visuals/HighlightWorldHumanoids"], function()
     if WorkspaceTracker and WorkspaceTracker.UpdateVisualIndicators then
         WorkspaceTracker.UpdateVisualIndicators(os.clock(), true)
     end
 end)
-UI.CreateSlider(AimVisualsPage, "Humanoid Detection Distance", "Visuals/WorldHumanoidDistance", Flags["Visuals/WorldHumanoidDistance"], 25, 5000, 25, "studs", function()
+UI.CreateSlider(AimTrackingPage, "Humanoid Detection Distance", "Visuals/WorldHumanoidDistance", Flags["Visuals/WorldHumanoidDistance"], 25, 5000, 25, "studs", function()
     if WorkspaceTracker then
         if WorkspaceTracker.ForceRefreshWorldHumanoids then
             WorkspaceTracker.ForceRefreshWorldHumanoids()
@@ -17606,27 +17603,27 @@ UI.CreateSlider(AimVisualsPage, "Humanoid Detection Distance", "Visuals/WorldHum
         end
     end
 end)
-UI.CreateColorPicker(AimVisualsPage, "Humanoid Highlight / Label Color", "Visuals/WorldHumanoidColor", DEFAULT_FLAGS["Visuals/WorldHumanoidColor"], function()
+UI.CreateColorPicker(AimTrackingPage, "Humanoid Highlight / Label Color", "Visuals/WorldHumanoidColor", DEFAULT_FLAGS["Visuals/WorldHumanoidColor"], function()
     if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
         WorkspaceTracker.RefreshIndicatorColors()
     end
 end)
-UI.CreateToggle(AimVisualsPage, "Highlight Tracked Workspace Items", "Visuals/HighlightWorkspaceTargets", Flags["Visuals/HighlightWorkspaceTargets"], function()
+UI.CreateToggle(AimTrackingPage, "Highlight Tracked Workspace Items", "Visuals/HighlightWorkspaceTargets", Flags["Visuals/HighlightWorkspaceTargets"], function()
     if WorkspaceTracker and WorkspaceTracker.UpdateVisualIndicators then
         WorkspaceTracker.UpdateVisualIndicators(os.clock(), true)
     end
 end)
-UI.CreateColorPicker(AimVisualsPage, "Workspace Target Highlight / Label Color", "Visuals/WorkspaceTargetColor", DEFAULT_FLAGS["Visuals/WorkspaceTargetColor"], function()
+UI.CreateColorPicker(AimTrackingPage, "Workspace Target Highlight / Label Color", "Visuals/WorkspaceTargetColor", DEFAULT_FLAGS["Visuals/WorkspaceTargetColor"], function()
     if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
         WorkspaceTracker.RefreshIndicatorColors()
     end
 end)
-UI.CreateColorPicker(AimVisualsPage, "Target Lock-On Indicator / Label Color", "Visuals/TargetLockColor", DEFAULT_FLAGS["Visuals/TargetLockColor"], function()
+UI.CreateColorPicker(AimTrackingPage, "Target Lock-On Indicator / Label Color", "Visuals/TargetLockColor", DEFAULT_FLAGS["Visuals/TargetLockColor"], function()
     if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorColors then
         WorkspaceTracker.RefreshIndicatorColors()
     end
 end)
-UI.CreateSlider(AimVisualsPage, "Indicator / Label Opacity", "Visuals/NonPlayerIndicatorOpacity", Flags["Visuals/NonPlayerIndicatorOpacity"], 0, 100, 5, "%", function(val)
+UI.CreateSlider(AimTrackingPage, "Indicator / Label Opacity", "Visuals/NonPlayerIndicatorOpacity", Flags["Visuals/NonPlayerIndicatorOpacity"], 0, 100, 5, "%", function(val)
     Flags["Visuals/IndicatorOpacity"] = val
     USER_MODIFIED_FLAGS["Visuals/IndicatorOpacity"] = true
     if WorkspaceTracker and WorkspaceTracker.RefreshIndicatorOpacities then
