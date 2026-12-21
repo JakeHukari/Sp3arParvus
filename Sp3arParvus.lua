@@ -17308,6 +17308,8 @@ do
         if type(UpdateTargettingListsUI) == "function" then UpdateTargettingListsUI() end
     end))
 
+    local targettingAvatarCache = {}
+
     function UpdateTargettingListsUI()
         -- 1. Online Players
         ClearFrame(playersListContainer)
@@ -17351,16 +17353,45 @@ do
             end
 
             local row = Instance.new("Frame")
-            row.Size = UDim2.new(1, 0, 0, 36)
+            row.Size = UDim2.new(1, 0, 0, 42)
             row.BackgroundColor3 = isEffDenied and Color3.fromRGB(28, 56, 38)
                                  or (isEffAllowed and Color3.fromRGB(64, 30, 34) or UI_THEME.Element)
             row.BorderSizePixel = 0
             row.Parent = playersListContainer
             local rc = Instance.new("UICorner"); rc.CornerRadius = UDim.new(0, 6); rc.Parent = row
 
+            local avatar = Instance.new("ImageLabel")
+            avatar.Name = "Avatar"
+            avatar.Size = UDim2.fromOffset(30, 30)
+            avatar.Position = UDim2.new(0, 8, 0.5, -15)
+            avatar.BackgroundColor3 = UI_THEME.Background
+            avatar.BorderSizePixel = 0
+            avatar.Parent = row
+            local avCorner = Instance.new("UICorner"); avCorner.CornerRadius = UDim.new(1, 0); avCorner.Parent = avatar
+
+            local cachedThumb = targettingAvatarCache[pId]
+            if cachedThumb then
+                avatar.Image = cachedThumb
+            elseif cachedThumb == nil then
+                targettingAvatarCache[pId] = false
+                task.spawn(function()
+                    local ok, content, isReady = pcall(function()
+                        return Players:GetUserThumbnailAsync(pId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+                    end)
+                    if ok and isReady and content then
+                        targettingAvatarCache[pId] = content
+                        if avatar and avatar.Parent then
+                            avatar.Image = content
+                        end
+                    else
+                        targettingAvatarCache[pId] = nil
+                    end
+                end)
+            end
+
             local lbl = Instance.new("TextLabel")
-            lbl.Size = UDim2.new(1, -172, 1, 0)
-            lbl.Position = UDim2.fromOffset(10, 0)
+            lbl.Size = UDim2.new(1, -214, 1, 0)
+            lbl.Position = UDim2.fromOffset(46, 0)
             lbl.BackgroundTransparency = 1
             lbl.Text = distStr ~= "" and string.format("%s (@%s) · %s", dName, uName, distStr) or string.format("%s (@%s)", dName, uName)
             lbl.FontFace = Font.fromName("Montserrat", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal)
