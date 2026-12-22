@@ -1120,11 +1120,25 @@ AdvancedPlayerPanelState = {
 
 local ItemPanelState = {
     Visible = false,
-    lockedProperties = {},
-    selectedItem = nil,
-    explorerExpanded = {},
-    explorerSelected = nil,
-    PropertySearchText = ""
+    ForceCoreBackpack = false,
+    OriginalCoreBackpack = nil,
+    ForceBackpackConn = nil,
+    Target = nil, -- { kind = "Player"|"StarterPack"|"ReplicatedStorage"|"Workspace", player = Player? }
+    SelectedItem = nil,
+    InventorySearchText = "",
+    PropertySearchText = "",
+    DropdownOpen = false,
+    RefreshPending = false,
+    LastForceUnequip = 0,
+    LockedFields = {},
+    Originals = setmetatable({}, { __mode = "k" }),
+    ScannedModules = setmetatable({}, { __mode = "k" }),
+    ClientClones = setmetatable({}, { __mode = "k" }),
+    TargetConns = {},
+    ListConns = {},
+    InspectorConns = {},
+    DropdownConns = {},
+    StaticConns = {}
 }
 
 function ToggleWhitelist(player)
@@ -1270,11 +1284,26 @@ local UpdateActionButtonsState
 
 local ItemPanelUI = {
     MainFrame = nil,
-    ExplorerContent = nil,
-    PropertyContent = nil,
-    PropertyFrame = nil,
-    PropertySearch = nil,
-    ExplorerCounter = 0
+    ForceBackpackBtn = nil,
+    ForceUnequipBtn = nil,
+    TargetDropdownBtn = nil,
+    TargetDropdownOverlay = nil,
+    TargetDropdownList = nil,
+    ItemCountLabel = nil,
+    InventorySearch = nil,
+    InventoryContent = nil,
+    InspectorTitle = nil,
+    InspectorBadge = nil,
+    InspectorNote = nil,
+    InspectorSearch = nil,
+    InspectorContent = nil,
+    CloneBtn = nil,
+    CloneEquipBtn = nil,
+    DeleteLocalBtn = nil,
+    CopyPathBtn = nil,
+    ScanModulesBtn = nil,
+    RevertBtn = nil,
+    StatusLabel = nil
 }
 local HumanoidState = {
     originalSettings = {},
@@ -1949,16 +1978,8 @@ function GetNearbyHumanoids(customRadius)
     return _nearbyHumanoids
 end
 
-function ApplyItemPanelSettings()
-    for path, props in pairs(ItemPanelState.lockedProperties) do
-        local inst = ResolveItemPath(path)
-        if inst then
-            for prop, val in pairs(props) do
-                pcall(PcallSafeSetProp, inst, prop, val)
-            end
-        end
-    end
-end
+-- Implemented inside the Item Panel module below (O(1) no-op when no fields are locked)
+function ApplyItemPanelSettings() end
 
 function ApplyWorldHumanoidSettings()
     local now = os.clock()
@@ -2224,102 +2245,6 @@ function GetUniquePath(instance)
     end
     PathCache[instance] = path
     return path
-end
-
-function GetItemUniquePath(instance)
-    local backpack = LocalPlayer:FindFirstChild("Backpack")
-    local character = LocalPlayer.Character
-
-    local root = nil
-    local rootName = ""
-
-    if backpack and instance:IsDescendantOf(backpack) then
-        root = backpack
-        rootName = "Backpack"
-    elseif character and instance:IsDescendantOf(character) then
-        root = character
-        rootName = "Character"
-    end
-
-    if not root then return GetUniquePath(instance) end
-
-    local path = ""
-    local current = instance
-    while current and current ~= root do
-        local name = current.Name
-        local parent = current.Parent
-        local index = 1
-        if parent then
-            for _, child in ipairs(parent:GetChildren()) do
-                if child == current then break end
-                if child.Name == name then
-                    index = index + 1
-                end
-            end
-        end
-        path = name .. "[" .. index .. "]" .. (path == "" and "" or "\1" .. path)
-        current = parent
-    end
-
-    return rootName .. "\2" .. path
-end
-
-function ResolveRelativePath(root, relativePath)
-    if not relativePath or relativePath == "" then return root end
-    local segments = string.split(relativePath, "\1")
-    local current = root
-    for _, segment in ipairs(segments) do
-        local name, index = string.match(segment, "^(.*)%[(%d+)%]$")
-        if name and index then
-            index = tonumber(index)
-            local count = 0
-            local found = false
-            for _, child in ipairs(current:GetChildren()) do
-                if child.Name == name then
-                    count = count + 1
-                    if count == index then
-                        current = child
-                        found = true
-                        break
-                    end
-                end
-            end
-            if not found then return nil end
-        else
-            current = current:FindFirstChild(segment)
-            if not current then return nil end
-        end
-    end
-    return current
-end
-
-function ResolveItemPath(itemPath)
-    if not itemPath then return nil end
-    if not string.find(itemPath, "\2") then return GetInstanceFromPath(itemPath) end
-
-    local parts = string.split(itemPath, "\2")
-    local rootName = parts[1]
-    local relativePath = parts[2]
-
-    local root = nil
-    if rootName == "Backpack" then
-        root = LocalPlayer:FindFirstChild("Backpack")
-    elseif rootName == "Character" then
-        root = LocalPlayer.Character
-    end
-
-    local resolved = root and ResolveRelativePath(root, relativePath)
-    if not resolved then
-
-        if rootName == "Backpack" then
-            root = LocalPlayer.Character
-        else
-            root = LocalPlayer:FindFirstChild("Backpack")
-        end
-        resolved = root and ResolveRelativePath(root, relativePath)
-    end
-
-    return resolved
 end
 
 function GetInstanceFromPath(uniquePath)
@@ -9018,189 +8943,2587 @@ function UpdateClosestPlayerTracker()
     end
 end
 
-function CreateItemPanel()
-    if ItemPanelUI.MainFrame then return end
+do
+    -- ╔══════════════════════════════════════════════════════════════════╗
+    -- ║  Item Panel — Backpack & Inventory Manager / Item Data Tester   ║
+    -- ╚══════════════════════════════════════════════════════════════════╝
 
-    local MainFrame = Instance.new("CanvasGroup")
-    MainFrame.Name = "ItemPanel"
-    MainFrame.Size = UDim2.fromOffset(500, 400)
-    MainFrame.Position = UDim2.fromScale(0.5, 0.5)
-    MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
-    MainFrame.BackgroundColor3 = UI_THEME.Background
-    MainFrame.BorderSizePixel = 0
-    MainFrame.Visible = false
-    MainFrame.ClipsDescendants = true
-    EnsureScreenGui()
-    MainFrame.Parent = ScreenGui
+    local StarterGuiSvc = game:GetService("StarterGui")
+    local StarterPackSvc = nil
+    pcall(function() StarterPackSvc = game:GetService("StarterPack") end)
+    local ReplicatedStorageSvc = nil
+    pcall(function() ReplicatedStorageSvc = game:GetService("ReplicatedStorage") end)
 
-    ApplyUIScale(MainFrame, Flags["Visuals/UIScale"] or 1)
+    local FONT_BOLD = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
+    local FONT_REG  = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+    local FONT_ITAL = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Italic)
 
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 8)
-    corner.Parent = MainFrame
+    local IGNORED_PLAYER_CONTAINERS = {
+        Backpack = true,
+        PlayerGui = true,
+        PlayerScripts = true,
+        StarterGear = true
+    }
 
-    local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromRGB(60, 60, 60)
-    stroke.Thickness = 1
-    stroke.Parent = MainFrame
+    local VALUEBASE_CLASSES = {
+        NumberValue  = { valueType = "number",  badge = "Num"  },
+        IntValue     = { valueType = "integer", badge = "Int"  },
+        BoolValue    = { valueType = "boolean", badge = "Bool" },
+        StringValue  = { valueType = "string",  badge = "Str"  },
+        Vector3Value = { valueType = "Vector3", badge = "Vec3" },
+        CFrameValue  = { valueType = "CFrame",  badge = "CF"   }
+    }
 
-    UI.MakeDraggable(MainFrame)
+    local TOOL_PROPS = {
+        { name = "Enabled",        valueType = "boolean" },
+        { name = "CanBeDropped",   valueType = "boolean" },
+        { name = "RequiresHandle", valueType = "boolean" },
+        { name = "ToolTip",        valueType = "string"  },
+        { name = "GripPos",        valueType = "Vector3" }
+    }
 
-    local header = Instance.new("Frame")
-    header.Name = "Header"
-    header.Size = UDim2.new(1, 0, 0, 35)
-    header.BackgroundColor3 = UI_THEME.Sidebar
-    header.BorderSizePixel = 0
-    header.Parent = MainFrame
+    local HANDLE_PROPS = {
+        { name = "Size",         valueType = "Vector3" },
+        { name = "CanCollide",   valueType = "boolean" },
+        { name = "Massless",     valueType = "boolean" },
+        { name = "Transparency", valueType = "number"  }
+    }
 
-    local headerCorner = Instance.new("UICorner")
-    headerCorner.CornerRadius = UDim.new(0, 8)
-    headerCorner.Parent = header
+    -- Forward declarations for internal helpers
+    local RefreshInventoryList
+    local RefreshInspectorPane
+    local RefreshTargetDropdown
+    local CloseTargetDropdown
+    local RebindTargetWatchers
+    local ScheduleInventoryRefresh
+    local UpdateActionButtons
 
-    local headerFix = Instance.new("Frame")
-    headerFix.Size = UDim2.new(1, 0, 0, 10)
-    headerFix.Position = UDim2.new(0, 0, 1, -10)
-    headerFix.BackgroundColor3 = UI_THEME.Sidebar
-    headerFix.BorderSizePixel = 0
-    headerFix.Parent = header
-
-    local title = Instance.new("TextLabel")
-    title.Name = "Title"
-    title.Size = UDim2.new(1, -70, 1, 0)
-    title.Position = UDim2.fromOffset(12, 0)
-    title.BackgroundTransparency = 1
-    title.Text = "🎒 Item Panel"
-    title.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-    title.TextSize = 16
-    title.TextColor3 = UI_THEME.Accent
-    title.TextXAlignment = Enum.TextXAlignment.Left
-    title.Parent = header
-
-    local closeBtn = Instance.new("TextButton")
-    closeBtn.Name = "CloseBtn"
-    closeBtn.Size = UDim2.fromOffset(26, 26)
-    closeBtn.Position = UDim2.new(1, -31, 0.5, -13)
-    closeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
-    closeBtn.BackgroundTransparency = 0.5
-    closeBtn.Text = "X"
-    closeBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-    closeBtn.TextSize = 14
-    closeBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
-    closeBtn.BorderSizePixel = 0
-    closeBtn.Parent = header
-
-    local closeBtnCorner = Instance.new("UICorner")
-    closeBtnCorner.CornerRadius = UDim.new(0, 4)
-    closeBtnCorner.Parent = closeBtn
-
-    TrackConnection(closeBtn.MouseButton1Click:Connect(function()
-        ItemPanelState.Visible = false
-        MainFrame.Visible = false
-        Flags["Misc/ItemPanel"] = false
-        local updater = UIState.Updaters["Misc/ItemPanel"]
-        if updater then updater(false) end
-    end))
-
-    local ExplorerFrame = Instance.new("Frame")
-    ExplorerFrame.Name = "ExplorerFrame"
-    ExplorerFrame.Size = UDim2.new(0.5, -5, 1, -45)
-    ExplorerFrame.Position = UDim2.fromOffset(5, 40)
-    ExplorerFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-    ExplorerFrame.BorderSizePixel = 0
-    ExplorerFrame.Parent = MainFrame
-    local efCorner = Instance.new("UICorner"); efCorner.CornerRadius = UDim.new(0, 6); efCorner.Parent = ExplorerFrame
-
-    local explorerContent = Instance.new("ScrollingFrame")
-    explorerContent.Name = "ExplorerContent"
-    explorerContent.Size = UDim2.new(1, -10, 1, -10)
-    explorerContent.Position = UDim2.fromOffset(5, 5)
-    explorerContent.BackgroundTransparency = 1
-    explorerContent.BorderSizePixel = 0
-    explorerContent.ScrollBarThickness = 4
-    explorerContent.ScrollBarImageColor3 = Color3.fromRGB(80, 80, 80)
-    explorerContent.Parent = ExplorerFrame
-
-    local explorerLayout = Instance.new("UIListLayout")
-    explorerLayout.Padding = UDim.new(0, 2)
-    explorerLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    explorerLayout.Parent = explorerContent
-
-    TrackConnection(explorerLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-        explorerContent.CanvasSize = UDim2.new(0, 0, 0, explorerLayout.AbsoluteContentSize.Y)
-    end))
-
-    local PropertyFrame = Instance.new("Frame")
-    PropertyFrame.Name = "PropertyFrame"
-    PropertyFrame.Size = UDim2.new(0.5, -5, 1, -45)
-    PropertyFrame.Position = UDim2.new(0.5, 0, 0, 40)
-    PropertyFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-    PropertyFrame.BorderSizePixel = 0
-    PropertyFrame.Parent = MainFrame
-    local pfCorner = Instance.new("UICorner"); pfCorner.CornerRadius = UDim.new(0, 6); pfCorner.Parent = PropertyFrame
-
-    local pfHeader = Instance.new("Frame")
-    pfHeader.Size = UDim2.new(1, 0, 0, 30)
-    pfHeader.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-    pfHeader.Parent = PropertyFrame
-    local pfhCorner = Instance.new("UICorner"); pfhCorner.CornerRadius = UDim.new(0, 6); pfhCorner.Parent = pfHeader
-
-    local pfTitle = Instance.new("TextLabel")
-    pfTitle.Size = UDim2.new(0.4, 0, 1, 0)
-    pfTitle.Position = UDim2.fromOffset(10, 0)
-    pfTitle.BackgroundTransparency = 1
-    pfTitle.Text = "Properties"
-    pfTitle.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-    pfTitle.TextSize = 12
-    pfTitle.TextColor3 = UI_THEME.Accent
-    pfTitle.TextXAlignment = Enum.TextXAlignment.Left
-    pfTitle.Parent = pfHeader
-
-    local pfSearch = Instance.new("TextBox")
-    pfSearch.Size = UDim2.new(0.5, -5, 0.7, 0)
-    pfSearch.Position = UDim2.new(1, -5, 0.5, 0)
-    pfSearch.AnchorPoint = Vector2.new(1, 0.5)
-    pfSearch.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
-    pfSearch.Text = ""
-    pfSearch.PlaceholderText = "Search..."
-    pfSearch.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-    pfSearch.TextSize = 11
-    pfSearch.TextColor3 = UI_THEME.Text
-    pfSearch.Parent = pfHeader
-    local pfsCorner = Instance.new("UICorner"); pfsCorner.CornerRadius = UDim.new(0, 4); pfsCorner.Parent = pfSearch
-
-    TrackConnection(pfSearch:GetPropertyChangedSignal("Text"):Connect(function()
-        ItemPanelState.PropertySearchText = pfSearch.Text:lower()
-        if ItemPanelState.selectedItem then
-            local inst = ResolveItemPath(ItemPanelState.selectedItem)
-            if inst then UpdateItemPropertyPane(inst) end
+    local function DisconnectConnList(list)
+        if not list then return end
+        for i = #list, 1, -1 do
+            local conn = list[i]
+            if conn and typeof(conn) == "RBXScriptConnection" then
+                pcall(function()
+                    if conn.Connected then conn:Disconnect() end
+                end)
+            end
+            list[i] = nil
         end
-    end))
+    end
 
-    local propertyContent = Instance.new("ScrollingFrame")
-    propertyContent.Name = "PropertyContent"
-    propertyContent.Size = UDim2.new(1, -10, 1, -40)
-    propertyContent.Position = UDim2.fromOffset(5, 35)
-    propertyContent.BackgroundTransparency = 1
-    propertyContent.BorderSizePixel = 0
-    propertyContent.ScrollBarThickness = 4
-    propertyContent.ScrollBarImageColor3 = Color3.fromRGB(80, 80, 80)
-    propertyContent.Parent = PropertyFrame
+    local function TrackLocalConn(list, conn)
+        if conn and typeof(conn) == "RBXScriptConnection" then
+            table.insert(list, conn)
+        end
+        return conn
+    end
 
-    local propertyLayout = Instance.new("UIListLayout")
-    propertyLayout.Padding = UDim.new(0, 2)
-    propertyLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    propertyLayout.Parent = propertyContent
+    local function ClearScrollChildren(container)
+        if not container then return end
+        for _, child in ipairs(container:GetChildren()) do
+            if not child:IsA("UIListLayout") and not child:IsA("UIPadding") and not child:IsA("UIGridLayout") then
+                child:Destroy()
+            end
+        end
+    end
 
-    TrackConnection(propertyLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-        propertyContent.CanvasSize = UDim2.new(0, 0, 0, propertyLayout.AbsoluteContentSize.Y)
-    end))
+    local function SetStatus(msg, color)
+        if ItemPanelUI.StatusLabel and ItemPanelUI.StatusLabel.Parent then
+            ItemPanelUI.StatusLabel.Text = msg or ""
+            ItemPanelUI.StatusLabel.TextColor3 = color or UI_THEME.TextDark
+        end
+    end
 
-    ItemPanelUI.MainFrame = MainFrame
-    ItemPanelUI.ExplorerContent = explorerContent
-    ItemPanelUI.PropertyContent = propertyContent
-    ItemPanelUI.PropertyFrame = PropertyFrame
-    ItemPanelUI.PropertySearch = pfSearch
-    pcall(UpdateScreenUIOpacity)
+    local function MakeCorner(parent, radius)
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, radius or 4)
+        c.Parent = parent
+        return c
+    end
+
+    local function MakeStroke(parent, color, thickness)
+        local s = Instance.new("UIStroke")
+        s.Color = color or Color3.fromRGB(58, 58, 58)
+        s.Thickness = thickness or 1
+        s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        s.Parent = parent
+        return s
+    end
+
+    local function CopyToClipboard(text, label)
+        local copyFn = setclipboard or toclipboard or set_clipboard or (Clipboard and Clipboard.set)
+        if copyFn then
+            local ok = pcall(copyFn, text)
+            if ok then
+                SetStatus("Copied " .. (label or "text") .. " to clipboard.", UI_THEME.Success)
+                UI.Notify("Item Panel", "Copied " .. (label or "path") .. ":\n" .. text, 3)
+                return true
+            end
+        end
+        print("[Sp3arParvus ItemPanel] " .. (label or "Path") .. ": " .. tostring(text))
+        SetStatus("Clipboard unavailable — printed to console.", UI_THEME.Accent)
+        UI.Notify("Item Panel", "Clipboard unavailable; full path printed to console.", 3)
+        return false
+    end
+
+    local function IsTargetPlayerAllowed(plr)
+        if not plr or plr.Parent ~= Players then return false end
+        if plr == LocalPlayer then return true end
+        if not DNR(LocalPlayer) and DNR(plr) then
+            return false
+        end
+        return true
+    end
+
+    local function EnsureValidTarget()
+        local t = ItemPanelState.Target
+        if not t then
+            ItemPanelState.Target = { kind = "Player", player = LocalPlayer }
+            return ItemPanelState.Target
+        end
+        if t.kind == "Player" then
+            if not IsTargetPlayerAllowed(t.player) then
+                ItemPanelState.Target = { kind = "Player", player = LocalPlayer }
+                ItemPanelState.SelectedItem = nil
+                SetStatus("Target player unavailable — switched back to LocalPlayer.", UI_THEME.TextDark)
+            end
+        end
+        return ItemPanelState.Target
+    end
+
+    local function GetTargetDisplayName(target)
+        if not target then return "LocalPlayer" end
+        if target.kind == "Player" then
+            local plr = target.player
+            if not plr then return "LocalPlayer" end
+            if plr == LocalPlayer then
+                return "LocalPlayer (" .. plr.Name .. ")"
+            end
+            local disp = (plr.DisplayName and plr.DisplayName ~= plr.Name)
+                and (plr.DisplayName .. " (@" .. plr.Name .. ")")
+                or plr.Name
+            return "Player: " .. disp
+        elseif target.kind == "StarterPack" then
+            return "Container: StarterPack"
+        elseif target.kind == "ReplicatedStorage" then
+            return "Container: ReplicatedStorage (Tools)"
+        elseif target.kind == "Workspace" then
+            return "Container: Workspace (Loose Tools)"
+        end
+        return "LocalPlayer"
+    end
+
+    local function IsPlayerCharacterDescendant(inst)
+        local cur = inst and inst.Parent
+        while cur and cur ~= Workspace and cur ~= game do
+            if cur:IsA("Model") and Players:GetPlayerFromCharacter(cur) then
+                return true
+            end
+            cur = cur.Parent
+        end
+        return false
+    end
+
+    local function GetRelativePath(root, desc)
+        if not root or not desc or desc == root then return "" end
+        local parts = {}
+        local cur = desc
+        local guard = 0
+        while cur and cur ~= root and guard < 32 do
+            table.insert(parts, 1, cur.Name)
+            cur = cur.Parent
+            guard = guard + 1
+        end
+        return table.concat(parts, "/")
+    end
+
+    local function IsItemInLocalInventory(inst)
+        if not inst or not inst.Parent then return false end
+        local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+        local ch = LocalPlayer.Character
+        if bp and inst.Parent == bp then return true end
+        if ch and inst.Parent == ch then return true end
+        return false
+    end
+
+    local function IsToolEquippedBy(tool, plr)
+        if not tool or not plr then return false end
+        local ch = plr.Character
+        return ch ~= nil and tool.Parent == ch
+    end
+
+    -- ── Force CoreGui Backpack Enforcement ───────────────────────────
+    local function UpdateForceBackpackVisual()
+        local btn = ItemPanelUI.ForceBackpackBtn
+        if not btn then return end
+        if ItemPanelState.ForceCoreBackpack then
+            btn.BackgroundColor3 = Color3.fromRGB(22, 78, 44)
+            btn.TextColor3 = UI_THEME.Success
+            btn.Text = "Force Core Backpack: ON"
+        else
+            btn.BackgroundColor3 = UI_THEME.Element
+            btn.TextColor3 = UI_THEME.Text
+            btn.Text = "Force Core Backpack: OFF"
+        end
+    end
+
+    local function SetForceCoreBackpack(enabled)
+        ItemPanelState.ForceCoreBackpack = enabled and true or false
+
+        if ItemPanelState.ForceBackpackConn then
+            pcall(function()
+                if ItemPanelState.ForceBackpackConn.Connected then
+                    ItemPanelState.ForceBackpackConn:Disconnect()
+                end
+            end)
+            ItemPanelState.ForceBackpackConn = nil
+        end
+
+        if ItemPanelState.ForceCoreBackpack then
+            if ItemPanelState.OriginalCoreBackpack == nil then
+                local ok, prev = pcall(StarterGuiSvc.GetCoreGuiEnabled, StarterGuiSvc, Enum.CoreGuiType.Backpack)
+                if ok then
+                    ItemPanelState.OriginalCoreBackpack = prev
+                end
+            end
+            pcall(StarterGuiSvc.SetCoreGuiEnabled, StarterGuiSvc, Enum.CoreGuiType.Backpack, true)
+
+            ItemPanelState.ForceBackpackConn = RunService.Heartbeat:Connect(function()
+                if not Sp3arParvus.Active or not ItemPanelState.ForceCoreBackpack then
+                    if ItemPanelState.ForceBackpackConn then
+                        pcall(function() ItemPanelState.ForceBackpackConn:Disconnect() end)
+                        ItemPanelState.ForceBackpackConn = nil
+                    end
+                    return
+                end
+                local ok, isOn = pcall(StarterGuiSvc.GetCoreGuiEnabled, StarterGuiSvc, Enum.CoreGuiType.Backpack)
+                if not ok or not isOn then
+                    pcall(StarterGuiSvc.SetCoreGuiEnabled, StarterGuiSvc, Enum.CoreGuiType.Backpack, true)
+                end
+            end)
+            SetStatus("Force Core Backpack enabled (enforced on Heartbeat).", UI_THEME.Success)
+        else
+            SetStatus("Force Core Backpack disabled.", UI_THEME.TextDark)
+        end
+
+        UpdateForceBackpackVisual()
+    end
+
+    -- ── Direct Equip / Unequip & Global Force Unequip (Ctrl + M) ─────
+    local function ToggleEquipLocalTool(tool)
+        if not tool or not tool.Parent or not tool:IsA("Tool") then return end
+        local char = LocalPlayer.Character
+        local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+
+        if char and tool.Parent == char then
+            -- Unequip currently equipped tool
+            pcall(function()
+                if humanoid then
+                    humanoid:UnequipTools()
+                end
+            end)
+            if tool.Parent == char and backpack then
+                pcall(function() tool.Parent = backpack end)
+            end
+            SetStatus("Unequipped '" .. tool.Name .. "'.", UI_THEME.Text)
+        else
+            if not humanoid then
+                SetStatus("Cannot equip '" .. tool.Name .. "': no local Humanoid.", UI_THEME.Fail)
+                return
+            end
+            local ok, err = pcall(function()
+                humanoid:EquipTool(tool)
+            end)
+            if ok then
+                SetStatus("Equipped '" .. tool.Name .. "'.", UI_THEME.Success)
+            else
+                SetStatus("Equip failed: " .. tostring(err), UI_THEME.Fail)
+            end
+        end
+        ScheduleInventoryRefresh()
+    end
+
+    function ForceUnequipLocalTools(source)
+        if not Sp3arParvus.Active then return end
+        local now = os.clock()
+        if (now - (ItemPanelState.LastForceUnequip or 0)) < 0.15 then
+            return
+        end
+        ItemPanelState.LastForceUnequip = now
+
+        local unequippedCount = 0
+        local forcedCount = 0
+        local cursorUnlocked = false
+
+        pcall(function()
+            local char = LocalPlayer.Character
+            local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+            local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+
+            if char then
+                for _, child in ipairs(char:GetChildren()) do
+                    if child:IsA("Tool") then
+                        unequippedCount = unequippedCount + 1
+                    end
+                end
+            end
+
+            -- Step 1: Normal Humanoid teardown so Tool.Unequipped scripts run cleanly
+            if humanoid then
+                pcall(function()
+                    humanoid:UnequipTools()
+                end)
+            end
+
+            -- Step 2: Fallback reparent for any Tool stuck inside Character
+            if char and backpack then
+                for _, child in ipairs(char:GetChildren()) do
+                    if child:IsA("Tool") then
+                        local ok = pcall(function()
+                            child.Parent = backpack
+                        end)
+                        if ok then
+                            forcedCount = forcedCount + 1
+                        end
+                    end
+                end
+            end
+
+            -- Step 3: Unlock center-locked mouse/camera cursor
+            if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+                UserInputService.MouseIconEnabled = true
+                cursorUnlocked = true
+            end
+        end)
+
+        if cursorUnlocked and MouseModeSwitcherState then
+            MouseModeSwitcherState.CurrentMode = "Unlocked"
+            if MouseModeSwitcherState.UpdateUI then pcall(MouseModeSwitcherState.UpdateUI) end
+            if UpdateCenterDot then pcall(UpdateCenterDot) end
+        end
+
+        local parts = {}
+        if unequippedCount > 0 then
+            if forcedCount > 0 then
+                table.insert(parts, string.format("Unequipped %d tool(s) (%d force-reparented)", unequippedCount, forcedCount))
+            else
+                table.insert(parts, string.format("Unequipped %d tool(s)", unequippedCount))
+            end
+        else
+            table.insert(parts, "No equipped tools")
+        end
+        if cursorUnlocked then
+            table.insert(parts, "cursor unlocked")
+        end
+
+        local summary = table.concat(parts, " • ")
+        SetStatus("Force Unequip (" .. (source or "Ctrl+M") .. "): " .. summary, UI_THEME.Success)
+        UI.Notify("Force Unequip (" .. (source or "Ctrl+M") .. ")", summary, 2.5)
+
+        if ItemPanelState.Visible then
+            ScheduleInventoryRefresh()
+        end
+    end
+
+    -- ── Field Read / Write / Parse / Originals / Locking ─────────────
+    local function ReadField(desc)
+        if desc.kind == "Property" then
+            return pcall(function() return desc.target[desc.key] end)
+        elseif desc.kind == "Attribute" then
+            return pcall(function() return desc.target:GetAttribute(desc.key) end)
+        elseif desc.kind == "ValueBase" then
+            return pcall(function() return desc.target.Value end)
+        elseif desc.kind == "ModuleKey" then
+            return pcall(function() return desc.target[desc.key] end)
+        end
+        return false, nil
+    end
+
+    local function WriteField(desc, newVal)
+        if desc.kind == "Property" then
+            return pcall(function() desc.target[desc.key] = newVal end)
+        elseif desc.kind == "Attribute" then
+            return pcall(function() desc.target:SetAttribute(desc.key, newVal) end)
+        elseif desc.kind == "ValueBase" then
+            return pcall(function() desc.target.Value = newVal end)
+        elseif desc.kind == "ModuleKey" then
+            return pcall(function()
+                if table.isfrozen and table.isfrozen(desc.target) then
+                    error("frozen table")
+                end
+                desc.target[desc.key] = newVal
+            end)
+        end
+        return false, "unsupported field"
+    end
+
+    local function FormatFieldValue(val, valueType)
+        if val == nil then return "nil" end
+        if valueType == "boolean" then
+            return val and "true" or "false"
+        elseif valueType == "integer" then
+            return tostring(math.floor(tonumber(val) or 0))
+        elseif valueType == "number" then
+            return string.format("%.6g", val)
+        elseif valueType == "Vector3" and typeof(val) == "Vector3" then
+            return string.format("%.3g, %.3g, %.3g", val.X, val.Y, val.Z)
+        elseif valueType == "CFrame" and typeof(val) == "CFrame" then
+            return string.format("%.3g, %.3g, %.3g", val.X, val.Y, val.Z)
+        end
+        return tostring(val)
+    end
+
+    local function ParseFieldValue(rawText, valueType, currentVal)
+        local trimmed = (rawText or ""):gsub("^%s*(.-)%s*$", "%1")
+        if valueType == "number" then
+            return tonumber(trimmed)
+        elseif valueType == "integer" then
+            local n = tonumber(trimmed)
+            return n and math.floor(n + 0.5) or nil
+        elseif valueType == "boolean" then
+            local lower = trimmed:lower()
+            if lower == "true" or lower == "1" or lower == "yes" or lower == "on" then
+                return true
+            elseif lower == "false" or lower == "0" or lower == "no" or lower == "off" then
+                return false
+            end
+            return nil
+        elseif valueType == "string" then
+            return rawText
+        elseif valueType == "Vector3" then
+            local parts = string.split(trimmed, ",")
+            if #parts == 3 then
+                local x = tonumber(parts[1])
+                local y = tonumber(parts[2])
+                local z = tonumber(parts[3])
+                if x and y and z then
+                    return Vector3.new(x, y, z)
+                end
+            end
+            return nil
+        elseif valueType == "CFrame" then
+            local parts = string.split(trimmed, ",")
+            if #parts == 3 then
+                local x = tonumber(parts[1])
+                local y = tonumber(parts[2])
+                local z = tonumber(parts[3])
+                if x and y and z then
+                    if typeof(currentVal) == "CFrame" then
+                        return (currentVal - currentVal.Position) + Vector3.new(x, y, z)
+                    end
+                    return CFrame.new(x, y, z)
+                end
+            elseif #parts == 12 then
+                local nums = {}
+                for i = 1, 12 do
+                    local n = tonumber(parts[i])
+                    if not n then return nil end
+                    nums[i] = n
+                end
+                return CFrame.new(
+                    nums[1], nums[2], nums[3], nums[4], nums[5], nums[6],
+                    nums[7], nums[8], nums[9], nums[10], nums[11], nums[12]
+                )
+            end
+            return nil
+        end
+        return nil
+    end
+
+    local function CacheOriginalIfNeeded(item, fieldKey, desc)
+        if not item then return end
+        local origMap = ItemPanelState.Originals[item]
+        if not origMap then
+            origMap = {}
+            ItemPanelState.Originals[item] = origMap
+        end
+        if origMap[fieldKey] == nil then
+            local ok, curVal = ReadField(desc)
+            if ok then
+                origMap[fieldKey] = {
+                    desc = desc,
+                    original = curVal
+                }
+            end
+        end
+    end
+
+    local function GetModifiedCount(item)
+        if not item then return 0 end
+        local origMap = ItemPanelState.Originals[item]
+        if not origMap then return 0 end
+        local count = 0
+        for _ in pairs(origMap) do
+            count = count + 1
+        end
+        return count
+    end
+
+    local function MakeLockKey(item, fieldKey)
+        return tostring(item) .. "\1" .. fieldKey
+    end
+
+    function ApplyItemPanelSettings()
+        if not next(ItemPanelState.LockedFields) then return end
+        for lockId, entry in pairs(ItemPanelState.LockedFields) do
+            local alive = false
+            if entry.desc.kind == "ModuleKey" then
+                alive = (entry.item ~= nil and entry.item.Parent ~= nil and type(entry.desc.target) == "table")
+            else
+                alive = (entry.desc.target ~= nil and entry.desc.target.Parent ~= nil)
+            end
+            if not alive then
+                ItemPanelState.LockedFields[lockId] = nil
+            else
+                local ok, cur = ReadField(entry.desc)
+                if ok and cur ~= entry.value then
+                    WriteField(entry.desc, entry.value)
+                end
+            end
+        end
+    end
+
+    local function RevertItemChanges(item)
+        if not item then return end
+        local origMap = ItemPanelState.Originals[item]
+        local reverted = 0
+
+        -- Clear any locks for this item first
+        for lockId, entry in pairs(ItemPanelState.LockedFields) do
+            if entry.item == item then
+                ItemPanelState.LockedFields[lockId] = nil
+            end
+        end
+
+        if origMap then
+            for _, rec in pairs(origMap) do
+                local ok = WriteField(rec.desc, rec.original)
+                if ok then
+                    reverted = reverted + 1
+                end
+            end
+            ItemPanelState.Originals[item] = nil
+        end
+
+        if reverted > 0 then
+            SetStatus(string.format("Reverted %d change(s) on '%s'.", reverted, item.Name), UI_THEME.Success)
+        else
+            SetStatus("No cached changes to revert on '" .. item.Name .. "'.", UI_THEME.TextDark)
+        end
+        RefreshInspectorPane()
+    end
+
+    -- ── Opt-In ModuleScript Config Scanner ───────────────────────────
+    local function ScanToolModuleConfigs(item)
+        if not item or not item.Parent then return end
+        if SAFE_MODE then
+            SetStatus("Safe Mode: Scanning/requiring ModuleScripts is disabled.", UI_THEME.Fail)
+            UI.Notify("Safe Mode", "Requiring/editing ModuleScript configs is disabled while SAFE_MODE = true. Set SAFE_MODE = false at the script top to enable it.", 4)
+            return
+        end
+
+        local modules = {}
+        if item:IsA("ModuleScript") then
+            table.insert(modules, item)
+        end
+        local okDesc, descs = pcall(function() return item:GetDescendants() end)
+        if okDesc and descs then
+            for _, d in ipairs(descs) do
+                if d:IsA("ModuleScript") then
+                    table.insert(modules, d)
+                    if #modules >= 25 then break end
+                end
+            end
+        end
+
+        if #modules == 0 then
+            ItemPanelState.ScannedModules[item] = {}
+            SetStatus("No ModuleScripts found inside '" .. item.Name .. "'.", UI_THEME.TextDark)
+            RefreshInspectorPane()
+            return
+        end
+
+        local results = {}
+        local totalKeys = 0
+
+        for _, mod in ipairs(modules) do
+            local relPath = GetRelativePath(item, mod)
+            if relPath == "" then relPath = mod.Name end
+            local okReq, modVal = pcall(require, mod)
+            local rec = {
+                module = mod,
+                relPath = relPath,
+                ok = okReq,
+                valueType = type(modVal),
+                frozen = false,
+                err = (not okReq) and tostring(modVal) or nil,
+                entries = {}
+            }
+
+            if okReq and type(modVal) == "table" then
+                rec.frozen = (table.isfrozen ~= nil and table.isfrozen(modVal)) or false
+                local keyCount = 0
+                for k, v in pairs(modVal) do
+                    if keyCount >= 120 then break end
+                    local vt = type(v)
+                    if vt == "number" or vt == "boolean" or vt == "string" then
+                        keyCount = keyCount + 1
+                        table.insert(rec.entries, {
+                            tbl = modVal,
+                            key = k,
+                            displayKey = tostring(k),
+                            valueType = vt,
+                            readOnly = rec.frozen
+                        })
+                    elseif vt == "table" then
+                        local subFrozen = (table.isfrozen ~= nil and table.isfrozen(v)) or false
+                        local subCount = 0
+                        for sk, sv in pairs(v) do
+                            if subCount >= 40 or keyCount >= 120 then break end
+                            local svt = type(sv)
+                            if svt == "number" or svt == "boolean" or svt == "string" then
+                                subCount = subCount + 1
+                                keyCount = keyCount + 1
+                                table.insert(rec.entries, {
+                                    tbl = v,
+                                    key = sk,
+                                    displayKey = tostring(k) .. "." .. tostring(sk),
+                                    valueType = svt,
+                                    readOnly = subFrozen
+                                })
+                            end
+                        end
+                    end
+                end
+
+                table.sort(rec.entries, function(a, b)
+                    return a.displayKey:lower() < b.displayKey:lower()
+                end)
+                totalKeys = totalKeys + #rec.entries
+            end
+
+            table.insert(results, rec)
+        end
+
+        ItemPanelState.ScannedModules[item] = results
+        SetStatus(string.format("Scanned %d ModuleScript(s): %d editable key(s) found.", #results, totalKeys), UI_THEME.Success)
+        RefreshInspectorPane()
+    end
+
+    -- ── Cross-Inventory Cloning & Local Copy Deletion ────────────────
+    local function CloneSelectedTool(andEquip)
+        local item = ItemPanelState.SelectedItem
+        if not item or not item.Parent then
+            SetStatus("Select an item first.", UI_THEME.Fail)
+            return
+        end
+        if SAFE_MODE then
+            SetStatus("Safe Mode: Cloning tools is disabled.", UI_THEME.Fail)
+            UI.Notify("Safe Mode", "Cloning tools into your Backpack is disabled while SAFE_MODE = true. Set SAFE_MODE = false at the script top to enable it.", 4)
+            return
+        end
+        if not item:IsA("Tool") then
+            SetStatus("Only Tool instances can be cloned into Backpack (selected: " .. item.ClassName .. ").", UI_THEME.Fail)
+            return
+        end
+
+        local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+        if not backpack then
+            SetStatus("Clone failed: LocalPlayer.Backpack not found.", UI_THEME.Fail)
+            return
+        end
+
+        -- Handle Archivable == false on tool and descendants cleanly
+        local toggledArchivable = {}
+        local rootWasUnarchivable = false
+        local okArch, isArch = pcall(function() return item.Archivable end)
+        if okArch and not isArch then
+            rootWasUnarchivable = true
+            local okSet = pcall(function() item.Archivable = true end)
+            if okSet then
+                table.insert(toggledArchivable, item)
+            end
+        end
+
+        local okDescs, descs = pcall(function() return item:GetDescendants() end)
+        if okDescs and descs then
+            for _, d in ipairs(descs) do
+                local okDA, da = pcall(function() return d.Archivable end)
+                if okDA and not da then
+                    local okSet = pcall(function() d.Archivable = true end)
+                    if okSet then
+                        table.insert(toggledArchivable, d)
+                    end
+                end
+            end
+        end
+
+        local okClone, cloned = pcall(function()
+            return item:Clone()
+        end)
+
+        -- Always restore source Archivable flags immediately
+        for _, inst in ipairs(toggledArchivable) do
+            pcall(function() inst.Archivable = false end)
+        end
+
+        if not okClone or not cloned then
+            local reason = rootWasUnarchivable
+                and "Archivable=false could not be overridden or instance rejected cloning"
+                or tostring(cloned)
+            SetStatus("Clone failed for '" .. item.Name .. "': " .. reason, UI_THEME.Fail)
+            UI.Notify("Item Panel", "Clone failed for '" .. item.Name .. "': " .. reason, 3.5)
+            return
+        end
+
+        local okParent, parentErr = pcall(function()
+            cloned.Parent = backpack
+        end)
+        if not okParent then
+            pcall(function() cloned:Destroy() end)
+            SetStatus("Failed to parent clone to Backpack: " .. tostring(parentErr), UI_THEME.Fail)
+            return
+        end
+
+        ItemPanelState.ClientClones[cloned] = true
+
+        local equipNote = ""
+        if andEquip then
+            local char = LocalPlayer.Character
+            local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                local okEq = pcall(function() humanoid:EquipTool(cloned) end)
+                equipNote = okEq and " & equipped" or " (equip failed)"
+            else
+                equipNote = " (no Humanoid to equip)"
+            end
+        end
+
+        local archNote = (#toggledArchivable > 0) and " [Archivable bypassed]" or ""
+        local msg = string.format(
+            "Cloned '%s' to Backpack%s%s (client-side copy — tests server ownership validation).",
+            cloned.Name, equipNote, archNote
+        )
+        SetStatus(msg, UI_THEME.Success)
+        UI.Notify("Item Panel — Client Clone", msg, 3.5)
+
+        if ItemPanelState.Target and ItemPanelState.Target.kind == "Player" and ItemPanelState.Target.player == LocalPlayer then
+            ScheduleInventoryRefresh()
+        end
+    end
+
+    local function DeleteLocalSelectedCopy()
+        local item = ItemPanelState.SelectedItem
+        if not item or not item.Parent then return end
+        if not IsItemInLocalInventory(item) then
+            SetStatus("Delete Local Copy is only available for tools inside LocalPlayer Backpack/Character.", UI_THEME.Fail)
+            return
+        end
+        local name = item.Name
+        for lockId, entry in pairs(ItemPanelState.LockedFields) do
+            if entry.item == item then
+                ItemPanelState.LockedFields[lockId] = nil
+            end
+        end
+        ItemPanelState.Originals[item] = nil
+        ItemPanelState.ScannedModules[item] = nil
+        ItemPanelState.ClientClones[item] = nil
+
+        local ok, err = pcall(function() item:Destroy() end)
+        if ok then
+            ItemPanelState.SelectedItem = nil
+            SetStatus("Deleted local copy '" .. name .. "'.", UI_THEME.Success)
+            RefreshInventoryList()
+            RefreshInspectorPane()
+        else
+            SetStatus("Failed to delete '" .. name .. "': " .. tostring(err), UI_THEME.Fail)
+        end
+    end
+
+    -- ── Action Button State Sync ─────────────────────────────────────
+    UpdateActionButtons = function()
+        local item = ItemPanelState.SelectedItem
+        local valid = (item ~= nil and item.Parent ~= nil)
+        local isTool = valid and item:IsA("Tool")
+        local isLocal = valid and IsItemInLocalInventory(item)
+        local modCount = valid and GetModifiedCount(item) or 0
+
+        local function styleBtn(btn, enabled, accentColor, label)
+            if not btn then return end
+            if label then btn.Text = label end
+            btn.Active = enabled
+            btn.AutoButtonColor = enabled
+            if enabled then
+                btn.BackgroundColor3 = accentColor or UI_THEME.Element
+                btn.TextColor3 = Color3.fromRGB(245, 245, 245)
+                btn.BackgroundTransparency = 0
+            else
+                btn.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+                btn.TextColor3 = Color3.fromRGB(105, 105, 105)
+                btn.BackgroundTransparency = 0.2
+            end
+        end
+
+        if SAFE_MODE then
+            styleBtn(ItemPanelUI.CloneBtn, isTool, Color3.fromRGB(58, 36, 36), "Clone to Backpack [Safe]")
+            styleBtn(ItemPanelUI.CloneEquipBtn, isTool, Color3.fromRGB(58, 36, 36), "Clone & Equip [Safe]")
+            styleBtn(ItemPanelUI.ScanModulesBtn, valid, Color3.fromRGB(58, 36, 36), "Scan Modules [Safe]")
+        else
+            styleBtn(ItemPanelUI.CloneBtn, isTool, Color3.fromRGB(48, 42, 62), "Clone to My Backpack")
+            styleBtn(ItemPanelUI.CloneEquipBtn, isTool, Color3.fromRGB(42, 58, 52), "Clone & Equip")
+            styleBtn(ItemPanelUI.ScanModulesBtn, valid, Color3.fromRGB(45, 52, 68), "Scan Module Configs")
+        end
+
+        styleBtn(ItemPanelUI.DeleteLocalBtn, isLocal, Color3.fromRGB(95, 34, 38), "Delete Local Copy")
+        styleBtn(ItemPanelUI.CopyPathBtn, valid, UI_THEME.Element, "Copy Full Path")
+        styleBtn(
+            ItemPanelUI.RevertBtn,
+            valid and modCount > 0,
+            Color3.fromRGB(90, 56, 26),
+            modCount > 0 and string.format("Revert Changes (%d)", modCount) or "Revert Changes"
+        )
+    end
+
+    -- ── Inspector Pane Rendering ─────────────────────────────────────
+    RefreshInspectorPane = function()
+        local content = ItemPanelUI.InspectorContent
+        if not content then return end
+
+        DisconnectConnList(ItemPanelState.InspectorConns)
+        ClearScrollChildren(content)
+
+        local item = ItemPanelState.SelectedItem
+        if not item or not item.Parent then
+            ItemPanelState.SelectedItem = nil
+            if ItemPanelUI.InspectorTitle then
+                ItemPanelUI.InspectorTitle.Text = "No Item Selected"
+            end
+            if ItemPanelUI.InspectorBadge then
+                ItemPanelUI.InspectorBadge.Visible = false
+            end
+            if ItemPanelUI.InspectorNote then
+                ItemPanelUI.InspectorNote.Visible = false
+            end
+            UpdateActionButtons()
+
+            local empty = Instance.new("TextLabel")
+            empty.Size = UDim2.new(1, -12, 0, 60)
+            empty.BackgroundTransparency = 1
+            empty.Text = "Select any tool or inventory item on the left to inspect Tool/Handle properties, Attributes, ValueBase descendants, or opt-in ModuleScript configs."
+            empty.FontFace = FONT_REG
+            empty.TextSize = 11
+            empty.TextColor3 = UI_THEME.TextDark
+            empty.TextWrapped = true
+            empty.TextXAlignment = Enum.TextXAlignment.Left
+            empty.TextYAlignment = Enum.TextYAlignment.Top
+            empty.Parent = content
+            return
+        end
+
+        if ItemPanelUI.InspectorTitle then
+            ItemPanelUI.InspectorTitle.Text = item.Name .. "  (" .. item.ClassName .. ")"
+        end
+
+        -- Location / Clone badge
+        if ItemPanelUI.InspectorBadge then
+            local badgeText = item.ClassName
+            local badgeColor = Color3.fromRGB(55, 55, 65)
+            if ItemPanelState.ClientClones[item] then
+                badgeText = "CLIENT CLONE"
+                badgeColor = Color3.fromRGB(95, 52, 110)
+            elseif item:IsA("Tool") and IsToolEquippedBy(item, LocalPlayer) then
+                badgeText = "EQUIPPED"
+                badgeColor = Color3.fromRGB(22, 84, 46)
+            elseif IsItemInLocalInventory(item) then
+                badgeText = "LOCAL BACKPACK"
+                badgeColor = Color3.fromRGB(45, 58, 80)
+            elseif not item:IsA("Tool") then
+                badgeText = "CUSTOM ITEM"
+                badgeColor = Color3.fromRGB(70, 58, 35)
+            end
+            ItemPanelUI.InspectorBadge.Text = badgeText
+            ItemPanelUI.InspectorBadge.BackgroundColor3 = badgeColor
+            ItemPanelUI.InspectorBadge.Visible = true
+        end
+
+        if ItemPanelUI.InspectorNote then
+            if ItemPanelState.ClientClones[item] then
+                ItemPanelUI.InspectorNote.Text = "Client-side clone: useful for testing whether the server validates tool ownership before accepting RemoteEvents."
+                ItemPanelUI.InspectorNote.TextColor3 = UI_THEME.Accent
+                ItemPanelUI.InspectorNote.Visible = true
+            elseif SAFE_MODE then
+                ItemPanelUI.InspectorNote.Text = "SAFE MODE active: Inspector is read-only. Set SAFE_MODE = false at the script top to edit values or clone."
+                ItemPanelUI.InspectorNote.TextColor3 = Color3.fromRGB(110, 215, 130)
+                ItemPanelUI.InspectorNote.Visible = true
+            else
+                ItemPanelUI.InspectorNote.Text = "Passive view: values are never modified until you edit a field or click the lock icon."
+                ItemPanelUI.InspectorNote.TextColor3 = UI_THEME.TextDark
+                ItemPanelUI.InspectorNote.Visible = true
+            end
+        end
+
+        UpdateActionButtons()
+
+        local search = (ItemPanelState.PropertySearchText or ""):lower()
+        local order = 0
+        local totalMatchedRows = 0
+
+        local function matchesSearch(labelText, subText)
+            if search == "" then return true end
+            if labelText and labelText:lower():find(search, 1, true) then return true end
+            if subText and subText:lower():find(search, 1, true) then return true end
+            return false
+        end
+
+        local function addSectionHeader(titleText, countText)
+            order = order + 1
+            local hdr = Instance.new("Frame")
+            hdr.Size = UDim2.new(1, 0, 0, 22)
+            hdr.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+            hdr.BorderSizePixel = 0
+            hdr.LayoutOrder = order
+            hdr.Parent = content
+            MakeCorner(hdr, 4)
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, -12, 1, 0)
+            lbl.Position = UDim2.fromOffset(8, 0)
+            lbl.BackgroundTransparency = 1
+            lbl.Text = countText and (titleText .. "  (" .. countText .. ")") or titleText
+            lbl.FontFace = FONT_BOLD
+            lbl.TextSize = 11
+            lbl.TextColor3 = UI_THEME.Accent
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.Parent = hdr
+        end
+
+        local function addInfoLine(text, color)
+            order = order + 1
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, -8, 0, 22)
+            lbl.BackgroundTransparency = 1
+            lbl.Text = "  " .. text
+            lbl.FontFace = FONT_ITAL
+            lbl.TextSize = 10
+            lbl.TextColor3 = color or UI_THEME.TextDark
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextWrapped = true
+            lbl.LayoutOrder = order
+            lbl.Parent = content
+        end
+
+        local function addFieldRow(fieldKey, displayName, subLabel, typeBadge, desc, currentVal)
+            order = order + 1
+            totalMatchedRows = totalMatchedRows + 1
+
+            local lockId = MakeLockKey(item, fieldKey)
+            local isLocked = (ItemPanelState.LockedFields[lockId] ~= nil)
+            local isModified = (ItemPanelState.Originals[item] and ItemPanelState.Originals[item][fieldKey] ~= nil)
+
+            local row = Instance.new("Frame")
+            row.Size = UDim2.new(1, 0, 0, subLabel and 34 or 26)
+            row.BackgroundColor3 = isModified and Color3.fromRGB(44, 34, 42) or Color3.fromRGB(32, 32, 36)
+            row.BorderSizePixel = 0
+            row.LayoutOrder = order
+            row.Parent = content
+            MakeCorner(row, 4)
+
+            local readOnly = desc.readOnly or SAFE_MODE
+
+            -- Lock Value toggle button
+            local lockBtn = Instance.new("TextButton")
+            lockBtn.Size = UDim2.fromOffset(22, 22)
+            lockBtn.Position = UDim2.new(0, 3, 0.5, -11)
+            lockBtn.BackgroundTransparency = 1
+            lockBtn.Text = isLocked and "🔒" or "🔓"
+            lockBtn.FontFace = FONT_BOLD
+            lockBtn.TextSize = 11
+            lockBtn.TextColor3 = isLocked and UI_THEME.Accent or Color3.fromRGB(120, 120, 120)
+            lockBtn.Active = not readOnly
+            lockBtn.Parent = row
+
+            TrackLocalConn(ItemPanelState.InspectorConns, lockBtn.MouseButton1Click:Connect(function()
+                if SAFE_MODE then
+                    UI.Notify("Safe Mode", "Locking values is disabled while SAFE_MODE = true.", 3)
+                    return
+                end
+                if desc.readOnly then
+                    SetStatus("Field '" .. displayName .. "' is read-only.", UI_THEME.TextDark)
+                    return
+                end
+                if ItemPanelState.LockedFields[lockId] ~= nil then
+                    ItemPanelState.LockedFields[lockId] = nil
+                    lockBtn.Text = "🔓"
+                    lockBtn.TextColor3 = Color3.fromRGB(120, 120, 120)
+                    SetStatus("Unlocked '" .. displayName .. "'.", UI_THEME.TextDark)
+                else
+                    local okR, cur = ReadField(desc)
+                    if okR then
+                        CacheOriginalIfNeeded(item, fieldKey, desc)
+                        ItemPanelState.LockedFields[lockId] = {
+                            item = item,
+                            fieldKey = fieldKey,
+                            desc = desc,
+                            value = cur
+                        }
+                        lockBtn.Text = "🔒"
+                        lockBtn.TextColor3 = UI_THEME.Accent
+                        SetStatus("Locked '" .. displayName .. "' = " .. FormatFieldValue(cur, desc.valueType), UI_THEME.Accent)
+                        UpdateActionButtons()
+                    end
+                end
+            end))
+
+            -- Name + optional subpath/type badge
+            local nameLbl = Instance.new("TextLabel")
+            nameLbl.Size = UDim2.new(0.48, -28, 0, 16)
+            nameLbl.Position = UDim2.new(0, 27, 0, subLabel and 2 or 5)
+            nameLbl.BackgroundTransparency = 1
+            nameLbl.Text = (isModified and "• " or "") .. displayName
+            nameLbl.FontFace = isModified and FONT_BOLD or FONT_REG
+            nameLbl.TextSize = 11
+            nameLbl.TextColor3 = isModified and UI_THEME.Accent or UI_THEME.Text
+            nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+            nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            nameLbl.Parent = row
+
+            if subLabel then
+                local subLbl = Instance.new("TextLabel")
+                subLbl.Size = UDim2.new(0.48, -28, 0, 13)
+                subLbl.Position = UDim2.new(0, 27, 0, 18)
+                subLbl.BackgroundTransparency = 1
+                subLbl.Text = subLabel .. (typeBadge and (" [" .. typeBadge .. "]") or "")
+                subLbl.FontFace = FONT_REG
+                subLbl.TextSize = 9
+                subLbl.TextColor3 = UI_THEME.TextDark
+                subLbl.TextXAlignment = Enum.TextXAlignment.Left
+                subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+                subLbl.Parent = row
+            elseif typeBadge then
+                local bLbl = Instance.new("TextLabel")
+                bLbl.Size = UDim2.fromOffset(32, 14)
+                bLbl.Position = UDim2.new(0.48, -32, 0.5, -7)
+                bLbl.BackgroundColor3 = Color3.fromRGB(44, 44, 52)
+                bLbl.Text = typeBadge
+                bLbl.FontFace = FONT_REG
+                bLbl.TextSize = 9
+                bLbl.TextColor3 = UI_THEME.TextDark
+                bLbl.Parent = row
+                MakeCorner(bLbl, 3)
+            end
+
+            -- Editor widget
+            if desc.valueType == "boolean" and not desc.readOnly then
+                local boolBtn = Instance.new("TextButton")
+                boolBtn.Size = UDim2.new(0.50, -8, 0, 20)
+                boolBtn.Position = UDim2.new(0.50, 4, 0.5, -10)
+                boolBtn.BackgroundColor3 = currentVal and Color3.fromRGB(24, 78, 44) or Color3.fromRGB(68, 32, 34)
+                boolBtn.Text = currentVal and "true" or "false"
+                boolBtn.FontFace = FONT_BOLD
+                boolBtn.TextSize = 10
+                boolBtn.TextColor3 = currentVal and UI_THEME.Success or Color3.fromRGB(240, 130, 130)
+                boolBtn.BorderSizePixel = 0
+                boolBtn.Parent = row
+                MakeCorner(boolBtn, 4)
+
+                TrackLocalConn(ItemPanelState.InspectorConns, boolBtn.MouseButton1Click:Connect(function()
+                    if SAFE_MODE then
+                        UI.Notify("Safe Mode", "Editing item values is disabled while SAFE_MODE = true.", 3)
+                        return
+                    end
+                    local okR, cur = ReadField(desc)
+                    if not okR then return end
+                    local nextVal = not (cur == true)
+                    CacheOriginalIfNeeded(item, fieldKey, desc)
+                    local okW, errW = WriteField(desc, nextVal)
+                    if okW then
+                        if ItemPanelState.LockedFields[lockId] then
+                            ItemPanelState.LockedFields[lockId].value = nextVal
+                        end
+                        boolBtn.BackgroundColor3 = nextVal and Color3.fromRGB(24, 78, 44) or Color3.fromRGB(68, 32, 34)
+                        boolBtn.Text = nextVal and "true" or "false"
+                        boolBtn.TextColor3 = nextVal and UI_THEME.Success or Color3.fromRGB(240, 130, 130)
+                        row.BackgroundColor3 = Color3.fromRGB(44, 34, 42)
+                        nameLbl.Text = "• " .. displayName
+                        nameLbl.TextColor3 = UI_THEME.Accent
+                        SetStatus("Set " .. displayName .. " = " .. tostring(nextVal), UI_THEME.Success)
+                        UpdateActionButtons()
+                    else
+                        SetStatus("Write failed (" .. displayName .. "): " .. tostring(errW), UI_THEME.Fail)
+                    end
+                end))
+            else
+                local box = Instance.new("TextBox")
+                box.Size = UDim2.new(0.50, -8, 0, 20)
+                box.Position = UDim2.new(0.50, 4, 0.5, -10)
+                box.BackgroundColor3 = readOnly and Color3.fromRGB(26, 26, 30) or Color3.fromRGB(44, 44, 50)
+                box.Text = FormatFieldValue(currentVal, desc.valueType)
+                box.FontFace = FONT_REG
+                box.TextSize = 10
+                box.TextColor3 = readOnly and UI_THEME.TextDark or UI_THEME.Text
+                box.TextXAlignment = Enum.TextXAlignment.Left
+                box.ClearTextOnFocus = false
+                box.TextEditable = not readOnly
+                box.ClipsDescendants = true
+                box.BorderSizePixel = 0
+                box.Parent = row
+                MakeCorner(box, 4)
+
+                local pad = Instance.new("UIPadding")
+                pad.PaddingLeft = UDim.new(0, 6)
+                pad.PaddingRight = UDim.new(0, 4)
+                pad.Parent = box
+
+                if not desc.readOnly then
+                    TrackLocalConn(ItemPanelState.InspectorConns, box.FocusLost:Connect(function()
+                        if SAFE_MODE then
+                            local okR, cur = ReadField(desc)
+                            if okR then box.Text = FormatFieldValue(cur, desc.valueType) end
+                            UI.Notify("Safe Mode", "Editing item values is disabled while SAFE_MODE = true.", 3)
+                            return
+                        end
+                        local okR, cur = ReadField(desc)
+                        if not okR then return end
+                        local parsed = ParseFieldValue(box.Text, desc.valueType, cur)
+                        if parsed == nil then
+                            box.Text = FormatFieldValue(cur, desc.valueType)
+                            SetStatus("Invalid " .. desc.valueType .. " value for '" .. displayName .. "'.", UI_THEME.Fail)
+                            return
+                        end
+                        if parsed == cur then
+                            box.Text = FormatFieldValue(cur, desc.valueType)
+                            return
+                        end
+                        CacheOriginalIfNeeded(item, fieldKey, desc)
+                        local okW, errW = WriteField(desc, parsed)
+                        if okW then
+                            if ItemPanelState.LockedFields[lockId] then
+                                ItemPanelState.LockedFields[lockId].value = parsed
+                            end
+                            local okAfter, afterVal = ReadField(desc)
+                            box.Text = FormatFieldValue(okAfter and afterVal or parsed, desc.valueType)
+                            row.BackgroundColor3 = Color3.fromRGB(44, 34, 42)
+                            nameLbl.Text = "• " .. displayName
+                            nameLbl.TextColor3 = UI_THEME.Accent
+                            SetStatus("Set " .. displayName .. " = " .. box.Text, UI_THEME.Success)
+                            UpdateActionButtons()
+                        else
+                            box.Text = FormatFieldValue(cur, desc.valueType)
+                            SetStatus("Write failed (" .. displayName .. "): " .. tostring(errW), UI_THEME.Fail)
+                        end
+                    end))
+                end
+            end
+        end
+
+        -- ── Section 1: Tool & Handle Properties ──────────────────────
+        local propRows = {}
+        if item:IsA("Tool") then
+            for _, p in ipairs(TOOL_PROPS) do
+                if matchesSearch(p.name, "Tool") then
+                    local ok, val = pcall(function() return item[p.name] end)
+                    if ok then
+                        table.insert(propRows, {
+                            fieldKey = "prop:Tool:" .. p.name,
+                            displayName = p.name,
+                            subLabel = nil,
+                            badge = p.valueType == "Vector3" and "Vec3" or (p.valueType == "boolean" and "Bool" or "Str"),
+                            desc = { kind = "Property", target = item, key = p.name, valueType = p.valueType },
+                            val = val
+                        })
+                    end
+                end
+            end
+        elseif VALUEBASE_CLASSES[item.ClassName] then
+            local info = VALUEBASE_CLASSES[item.ClassName]
+            if matchesSearch("Value", item.Name) then
+                local ok, val = pcall(function() return item.Value end)
+                if ok then
+                    table.insert(propRows, {
+                        fieldKey = "val:Root",
+                        displayName = "Value",
+                        subLabel = item.ClassName,
+                        badge = info.badge,
+                        desc = { kind = "ValueBase", target = item, key = "Value", valueType = info.valueType },
+                        val = val
+                    })
+                end
+            end
+        end
+
+        local handlePart = nil
+        if item:IsA("BasePart") then
+            handlePart = item
+        else
+            local h = item:FindFirstChild("Handle")
+            if h and h:IsA("BasePart") then
+                handlePart = h
+            end
+        end
+
+        if handlePart then
+            local prefix = (handlePart == item) and "" or "Handle."
+            for _, p in ipairs(HANDLE_PROPS) do
+                local disp = prefix .. p.name
+                if matchesSearch(disp, "Handle") then
+                    local ok, val = pcall(function() return handlePart[p.name] end)
+                    if ok then
+                        table.insert(propRows, {
+                            fieldKey = "prop:Handle:" .. p.name,
+                            displayName = disp,
+                            subLabel = nil,
+                            badge = p.valueType == "Vector3" and "Vec3" or (p.valueType == "boolean" and "Bool" or "Num"),
+                            desc = { kind = "Property", target = handlePart, key = p.name, valueType = p.valueType },
+                            val = val
+                        })
+                    end
+                end
+            end
+        end
+
+        if #propRows > 0 then
+            addSectionHeader("Tool & Handle Properties", tostring(#propRows))
+            for _, r in ipairs(propRows) do
+                addFieldRow(r.fieldKey, r.displayName, r.subLabel, r.badge, r.desc, r.val)
+            end
+        end
+
+        -- ── Section 2: Attributes (Item & Descendants) ───────────────
+        local attrRows = {}
+        local function collectAttrs(inst, relPath)
+            local okA, attrs = pcall(function() return inst:GetAttributes() end)
+            if not okA or type(attrs) ~= "table" then return end
+            local keys = {}
+            for k in pairs(attrs) do table.insert(keys, k) end
+            table.sort(keys)
+            for _, attrName in ipairs(keys) do
+                if matchesSearch(attrName, relPath) then
+                    local val = attrs[attrName]
+                    local t = typeof(val)
+                    local editable = (t == "number" or t == "boolean" or t == "string")
+                    table.insert(attrRows, {
+                        fieldKey = "attr:" .. (relPath ~= "" and (relPath .. ":") or "") .. attrName,
+                        displayName = attrName,
+                        subLabel = (relPath ~= "" and relPath or "Root"),
+                        badge = editable and (t == "number" and "Num" or (t == "boolean" and "Bool" or "Str")) or t,
+                        desc = {
+                            kind = "Attribute",
+                            target = inst,
+                            key = attrName,
+                            valueType = editable and t or "string",
+                            readOnly = not editable
+                        },
+                        val = val
+                    })
+                end
+            end
+        end
+
+        collectAttrs(item, "")
+        local okDescs, allDescs = pcall(function() return item:GetDescendants() end)
+        allDescs = (okDescs and allDescs) or {}
+
+        for _, d in ipairs(allDescs) do
+            if #attrRows >= 150 then break end
+            collectAttrs(d, GetRelativePath(item, d))
+        end
+
+        if #attrRows > 0 then
+            addSectionHeader("Attributes", tostring(#attrRows))
+            for _, r in ipairs(attrRows) do
+                addFieldRow(r.fieldKey, r.displayName, r.subLabel, r.badge, r.desc, r.val)
+            end
+        end
+
+        -- ── Section 3: ValueBase Descendants ─────────────────────────
+        local valRows = {}
+        for _, d in ipairs(allDescs) do
+            local info = VALUEBASE_CLASSES[d.ClassName]
+            if info then
+                local rel = GetRelativePath(item, d)
+                if matchesSearch(d.Name, rel) then
+                    local okV, val = pcall(function() return d.Value end)
+                    if okV then
+                        table.insert(valRows, {
+                            fieldKey = "val:" .. rel,
+                            displayName = d.Name,
+                            subLabel = rel,
+                            badge = info.badge,
+                            desc = {
+                                kind = "ValueBase",
+                                target = d,
+                                key = "Value",
+                                valueType = info.valueType
+                            },
+                            val = val
+                        })
+                    end
+                end
+            end
+        end
+        table.sort(valRows, function(a, b)
+            return a.subLabel:lower() < b.subLabel:lower()
+        end)
+
+        if #valRows > 0 then
+            addSectionHeader("ValueBase Descendants", tostring(#valRows))
+            for _, r in ipairs(valRows) do
+                addFieldRow(r.fieldKey, r.displayName, r.subLabel, r.badge, r.desc, r.val)
+            end
+        end
+
+        -- ── Section 4: Opt-In ModuleScript Configs ───────────────────
+        local moduleCount = (item:IsA("ModuleScript") and 1 or 0)
+        for _, d in ipairs(allDescs) do
+            if d:IsA("ModuleScript") then
+                moduleCount = moduleCount + 1
+            end
+        end
+
+        local scanned = ItemPanelState.ScannedModules[item]
+        if scanned then
+            local totalModRows = 0
+            for _, modRec in ipairs(scanned) do
+                if modRec.ok and #modRec.entries > 0 then
+                    for _, entry in ipairs(modRec.entries) do
+                        if matchesSearch(entry.displayKey, modRec.relPath) then
+                            totalModRows = totalModRows + 1
+                        end
+                    end
+                end
+            end
+
+            addSectionHeader("ModuleScript Configs", string.format("%d mod(s), %d key(s)", #scanned, totalModRows))
+            if #scanned == 0 then
+                addInfoLine("No ModuleScripts found inside this item.")
+            else
+                for _, modRec in ipairs(scanned) do
+                    if not modRec.ok then
+                        addInfoLine(modRec.relPath .. " — require failed: " .. tostring(modRec.err), UI_THEME.Fail)
+                    elseif modRec.valueType ~= "table" then
+                        addInfoLine(modRec.relPath .. " — returned " .. modRec.valueType .. " (non-table).")
+                    elseif #modRec.entries == 0 then
+                        addInfoLine(modRec.relPath .. " — no primitive (number/bool/string) keys found.")
+                    else
+                        local shownInMod = 0
+                        for _, entry in ipairs(modRec.entries) do
+                            if matchesSearch(entry.displayKey, modRec.relPath) then
+                                shownInMod = shownInMod + 1
+                                local okCur, curVal = pcall(function() return entry.tbl[entry.key] end)
+                                if okCur then
+                                    local fKey = "mod:" .. modRec.relPath .. ":" .. entry.displayKey
+                                    local badge = entry.valueType == "number" and "Num"
+                                        or (entry.valueType == "boolean" and "Bool" or "Str")
+                                    if entry.readOnly then badge = badge .. "/RO" end
+                                    addFieldRow(
+                                        fKey,
+                                        entry.displayKey,
+                                        modRec.relPath,
+                                        badge,
+                                        {
+                                            kind = "ModuleKey",
+                                            target = entry.tbl,
+                                            key = entry.key,
+                                            valueType = entry.valueType,
+                                            readOnly = entry.readOnly
+                                        },
+                                        curVal
+                                    )
+                                end
+                            end
+                        end
+                        if shownInMod == 0 and search == "" then
+                            addInfoLine(modRec.relPath .. " — no keys matched.")
+                        end
+                    end
+                end
+            end
+        elseif moduleCount > 0 then
+            addSectionHeader("ModuleScript Configs", string.format("%d detected — opt-in", moduleCount))
+            addInfoLine("Click [Scan Module Configs] above to safely require child ModuleScripts (never auto-required).")
+        end
+
+        if totalMatchedRows == 0 and search ~= "" then
+            addInfoLine("No properties, attributes, ValueBases, or module keys match '" .. search .. "'.", UI_THEME.TextDark)
+        end
+    end
+
+    -- ── Left Inventory List Rendering ────────────────────────────────
+    RefreshInventoryList = function()
+        local content = ItemPanelUI.InventoryContent
+        if not content then return end
+
+        local target = EnsureValidTarget()
+        if ItemPanelUI.TargetDropdownBtn then
+            ItemPanelUI.TargetDropdownBtn.Text = "Target: " .. GetTargetDisplayName(target) .. "  ▼"
+        end
+
+        DisconnectConnList(ItemPanelState.ListConns)
+        ClearScrollChildren(content)
+
+        local filter = (ItemPanelState.InventorySearchText or ""):lower()
+        local order = 0
+        local itemCount = 0
+
+        local function matchesFilter(name, sub)
+            if filter == "" then return true end
+            if name and name:lower():find(filter, 1, true) then return true end
+            if sub and sub:lower():find(filter, 1, true) then return true end
+            return false
+        end
+
+        local function addSection(title)
+            order = order + 1
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, 0, 0, 20)
+            lbl.BackgroundColor3 = Color3.fromRGB(26, 26, 32)
+            lbl.BorderSizePixel = 0
+            lbl.Text = "  " .. title
+            lbl.FontFace = FONT_BOLD
+            lbl.TextSize = 10
+            lbl.TextColor3 = UI_THEME.Accent
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.LayoutOrder = order
+            lbl.Parent = content
+            MakeCorner(lbl, 3)
+        end
+
+        local function addNote(text)
+            order = order + 1
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, -8, 0, 30)
+            lbl.BackgroundTransparency = 1
+            lbl.Text = text
+            lbl.FontFace = FONT_ITAL
+            lbl.TextSize = 10
+            lbl.TextColor3 = UI_THEME.TextDark
+            lbl.TextWrapped = true
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.LayoutOrder = order
+            lbl.Parent = content
+        end
+
+        local function addItemRow(inst, opts)
+            opts = opts or {}
+            if not matchesFilter(inst.Name, opts.subtitle) then return end
+            order = order + 1
+            itemCount = itemCount + 1
+
+            local isSelected = (ItemPanelState.SelectedItem == inst)
+            local isEquipped = opts.isEquipped == true
+            local isLocalTool = opts.isLocalTool == true
+            local isClientClone = ItemPanelState.ClientClones[inst] == true
+
+            local row = Instance.new("Frame")
+            row.Size = UDim2.new(1, 0, 0, opts.subtitle and 34 or 26)
+            row.BackgroundColor3 = isSelected and Color3.fromRGB(64, 34, 52) or UI_THEME.Element
+            row.BorderSizePixel = 0
+            row.LayoutOrder = order
+            row.Parent = content
+            MakeCorner(row, 4)
+            if isSelected then
+                MakeStroke(row, UI_THEME.Accent, 1)
+            end
+
+            local leftOffset = 6
+            if isEquipped then
+                local eBadge = Instance.new("TextLabel")
+                eBadge.Size = UDim2.fromOffset(22, 16)
+                eBadge.Position = UDim2.new(0, leftOffset, 0.5, -8)
+                eBadge.BackgroundColor3 = Color3.fromRGB(20, 86, 46)
+                eBadge.Text = "[E]"
+                eBadge.FontFace = FONT_BOLD
+                eBadge.TextSize = 9
+                eBadge.TextColor3 = UI_THEME.Success
+                eBadge.Parent = row
+                MakeCorner(eBadge, 3)
+                leftOffset = leftOffset + 26
+            elseif opts.badgeText then
+                local tag = Instance.new("TextLabel")
+                tag.Size = UDim2.fromOffset(42, 16)
+                tag.Position = UDim2.new(0, leftOffset, 0.5, -8)
+                tag.BackgroundColor3 = opts.badgeColor or Color3.fromRGB(52, 48, 38)
+                tag.Text = opts.badgeText
+                tag.FontFace = FONT_BOLD
+                tag.TextSize = 8
+                tag.TextColor3 = UI_THEME.Text
+                tag.Parent = row
+                MakeCorner(tag, 3)
+                leftOffset = leftOffset + 46
+            end
+
+            local rightReserve = isLocalTool and 26 or 6
+
+            local mainBtn = Instance.new("TextButton")
+            mainBtn.Size = UDim2.new(1, -(leftOffset + rightReserve), 1, 0)
+            mainBtn.Position = UDim2.fromOffset(leftOffset, 0)
+            mainBtn.BackgroundTransparency = 1
+            mainBtn.Text = ""
+            mainBtn.ZIndex = 2
+            mainBtn.Parent = row
+
+            local nameLbl = Instance.new("TextLabel")
+            nameLbl.Size = UDim2.new(1, 0, 0, 16)
+            nameLbl.Position = UDim2.fromOffset(0, opts.subtitle and 2 or 5)
+            nameLbl.BackgroundTransparency = 1
+            nameLbl.Text = inst.Name .. (isClientClone and "  [Clone]" or "")
+            nameLbl.FontFace = isSelected and FONT_BOLD or FONT_REG
+            nameLbl.TextSize = 11
+            nameLbl.TextColor3 = isSelected and Color3.new(1, 1, 1) or UI_THEME.Text
+            nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+            nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            nameLbl.Parent = mainBtn
+
+            if opts.subtitle then
+                local subLbl = Instance.new("TextLabel")
+                subLbl.Size = UDim2.new(1, 0, 0, 13)
+                subLbl.Position = UDim2.fromOffset(0, 18)
+                subLbl.BackgroundTransparency = 1
+                subLbl.Text = opts.subtitle
+                subLbl.FontFace = FONT_REG
+                subLbl.TextSize = 9
+                subLbl.TextColor3 = UI_THEME.TextDark
+                subLbl.TextXAlignment = Enum.TextXAlignment.Left
+                subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+                subLbl.Parent = mainBtn
+            end
+
+            -- Clicking a LocalPlayer Tool selects it AND equips/unequips it directly
+            TrackLocalConn(ItemPanelState.ListConns, mainBtn.MouseButton1Click:Connect(function()
+                CloseTargetDropdown()
+                ItemPanelState.SelectedItem = inst
+                if isLocalTool then
+                    ToggleEquipLocalTool(inst)
+                else
+                    SetStatus("Selected '" .. inst.Name .. "' (" .. inst.ClassName .. ").", UI_THEME.TextDark)
+                end
+                RefreshInventoryList()
+                RefreshInspectorPane()
+            end))
+
+            -- Inspect-only icon for LocalPlayer tools so testers can inspect without toggling equip
+            if isLocalTool then
+                local inspectBtn = Instance.new("TextButton")
+                inspectBtn.Size = UDim2.fromOffset(20, 20)
+                inspectBtn.Position = UDim2.new(1, -23, 0.5, -10)
+                inspectBtn.BackgroundColor3 = Color3.fromRGB(42, 42, 48)
+                inspectBtn.Text = "🔍"
+                inspectBtn.FontFace = FONT_REG
+                inspectBtn.TextSize = 10
+                inspectBtn.TextColor3 = UI_THEME.Text
+                inspectBtn.BorderSizePixel = 0
+                inspectBtn.ZIndex = 3
+                inspectBtn.Parent = row
+                MakeCorner(inspectBtn, 4)
+
+                TrackLocalConn(ItemPanelState.ListConns, inspectBtn.MouseButton1Click:Connect(function()
+                    CloseTargetDropdown()
+                    ItemPanelState.SelectedItem = inst
+                    SetStatus("Inspecting '" .. inst.Name .. "' (without toggling equip).", UI_THEME.TextDark)
+                    RefreshInventoryList()
+                    RefreshInspectorPane()
+                end))
+            end
+        end
+
+        if target.kind == "Player" then
+            local plr = target.player
+            local isLocal = (plr == LocalPlayer)
+            local char = plr and plr.Character
+            local bp = plr and plr:FindFirstChildOfClass("Backpack")
+
+            -- Equipped tools (Character)
+            local equippedTools = {}
+            if char then
+                for _, child in ipairs(char:GetChildren()) do
+                    if child:IsA("Tool") then
+                        table.insert(equippedTools, child)
+                    end
+                end
+                table.sort(equippedTools, function(a, b) return a.Name:lower() < b.Name:lower() end)
+            end
+
+            addSection("EQUIPPED (" .. tostring(#equippedTools) .. ")")
+            if #equippedTools == 0 then
+                addNote("  No equipped tools in Character.")
+            else
+                for _, tool in ipairs(equippedTools) do
+                    addItemRow(tool, {
+                        isEquipped = true,
+                        isLocalTool = isLocal
+                    })
+                end
+            end
+
+            -- Stored tools (Backpack)
+            local bpTools = {}
+            if bp then
+                for _, child in ipairs(bp:GetChildren()) do
+                    if child:IsA("Tool") then
+                        table.insert(bpTools, child)
+                    end
+                end
+                table.sort(bpTools, function(a, b) return a.Name:lower() < b.Name:lower() end)
+            end
+
+            addSection("BACKPACK (" .. tostring(#bpTools) .. ")")
+            if #bpTools == 0 then
+                if not isLocal then
+                    addNote("  Backpack is empty or unreplicated on client (normal Roblox replication when tools aren't equipped).")
+                else
+                    addNote("  Backpack is empty.")
+                end
+            else
+                for _, tool in ipairs(bpTools) do
+                    addItemRow(tool, {
+                        isEquipped = false,
+                        isLocalTool = isLocal
+                    })
+                end
+            end
+
+            -- Non-standard custom inventory Folders / Configurations on Player or Character
+            local customContainers = {}
+            local function scanCustom(parentInst, scopeLabel)
+                if not parentInst then return end
+                for _, child in ipairs(parentInst:GetChildren()) do
+                    if (child:IsA("Folder") or child:IsA("Configuration")) and not IGNORED_PLAYER_CONTAINERS[child.Name] then
+                        local kids = child:GetChildren()
+                        local hasAttrs = next(child:GetAttributes()) ~= nil
+                        if #kids > 0 or hasAttrs then
+                            table.insert(customContainers, { container = child, scope = scopeLabel, children = kids })
+                        end
+                    end
+                end
+            end
+            scanCustom(plr, "Player")
+            scanCustom(char, "Character")
+
+            if #customContainers > 0 then
+                table.sort(customContainers, function(a, b)
+                    return a.container.Name:lower() < b.container.Name:lower()
+                end)
+                addSection("CUSTOM INVENTORIES (" .. tostring(#customContainers) .. ")")
+                for _, entry in ipairs(customContainers) do
+                    local c = entry.container
+                    addItemRow(c, {
+                        badgeText = "FOLDER",
+                        badgeColor = Color3.fromRGB(52, 46, 68),
+                        subtitle = entry.scope .. "/" .. c.Name .. " (" .. tostring(#entry.children) .. " items)"
+                    })
+                    local sortedKids = {}
+                    for i = 1, math.min(#entry.children, 60) do
+                        sortedKids[i] = entry.children[i]
+                    end
+                    table.sort(sortedKids, function(a, b) return a.Name:lower() < b.Name:lower() end)
+                    for _, kid in ipairs(sortedKids) do
+                        addItemRow(kid, {
+                            badgeText = kid:IsA("Tool") and "TOOL" or "CUSTOM",
+                            badgeColor = kid:IsA("Tool") and Color3.fromRGB(36, 62, 54) or Color3.fromRGB(62, 52, 36),
+                            subtitle = c.Name .. " • " .. kid.ClassName
+                        })
+                    end
+                end
+            end
+        elseif target.kind == "StarterPack" then
+            local tools = {}
+            if StarterPackSvc then
+                for _, child in ipairs(StarterPackSvc:GetChildren()) do
+                    if child:IsA("Tool") then
+                        table.insert(tools, child)
+                    end
+                end
+                table.sort(tools, function(a, b) return a.Name:lower() < b.Name:lower() end)
+            end
+            addSection("STARTERPACK TOOLS (" .. tostring(#tools) .. ")")
+            if #tools == 0 then
+                addNote("  No Tool instances found in StarterPack.")
+            else
+                for _, tool in ipairs(tools) do
+                    addItemRow(tool, { subtitle = "StarterPack" })
+                end
+            end
+        elseif target.kind == "ReplicatedStorage" then
+            local tools = {}
+            if ReplicatedStorageSvc then
+                local ok, descs = pcall(function() return ReplicatedStorageSvc:GetDescendants() end)
+                if ok and descs then
+                    for _, d in ipairs(descs) do
+                        if d:IsA("Tool") then
+                            table.insert(tools, d)
+                        end
+                    end
+                end
+                table.sort(tools, function(a, b) return a.Name:lower() < b.Name:lower() end)
+            end
+            addSection("REPLICATEDSTORAGE TOOLS (" .. tostring(#tools) .. ")")
+            if #tools == 0 then
+                addNote("  No Tool instances found in ReplicatedStorage.")
+            else
+                for _, tool in ipairs(tools) do
+                    local rel = GetRelativePath(ReplicatedStorageSvc, tool.Parent)
+                    addItemRow(tool, { subtitle = rel ~= "" and rel or "ReplicatedStorage" })
+                end
+            end
+        elseif target.kind == "Workspace" then
+            local tools = {}
+            local ok, descs = pcall(function() return Workspace:GetDescendants() end)
+            if ok and descs then
+                for _, d in ipairs(descs) do
+                    if d:IsA("Tool") and not IsPlayerCharacterDescendant(d) then
+                        table.insert(tools, d)
+                    end
+                end
+            end
+            table.sort(tools, function(a, b) return a.Name:lower() < b.Name:lower() end)
+            addSection("WORKSPACE LOOSE TOOLS (" .. tostring(#tools) .. ")")
+            if #tools == 0 then
+                addNote("  No loose/dropped Tool instances found in Workspace.")
+            else
+                for _, tool in ipairs(tools) do
+                    local rel = GetRelativePath(Workspace, tool.Parent)
+                    addItemRow(tool, { subtitle = rel ~= "" and rel or "Workspace" })
+                end
+            end
+        end
+
+        if ItemPanelUI.ItemCountLabel then
+            ItemPanelUI.ItemCountLabel.Text = string.format("%d item(s)", itemCount)
+        end
+
+        -- If currently selected item was destroyed, clear inspector gracefully
+        if ItemPanelState.SelectedItem and not ItemPanelState.SelectedItem.Parent then
+            ItemPanelState.SelectedItem = nil
+            RefreshInspectorPane()
+        end
+    end
+
+    -- ── Debounced Event-Driven Refresh & Target Watchers ─────────────
+    ScheduleInventoryRefresh = function()
+        if not ItemPanelState.Visible or not Sp3arParvus.Active then return end
+        if ItemPanelState.RefreshPending then return end
+        ItemPanelState.RefreshPending = true
+        task.delay(0.12, function()
+            ItemPanelState.RefreshPending = false
+            if not ItemPanelState.Visible or not Sp3arParvus.Active then return end
+            pcall(RefreshInventoryList)
+            if ItemPanelState.SelectedItem and not ItemPanelState.SelectedItem.Parent then
+                ItemPanelState.SelectedItem = nil
+                pcall(RefreshInspectorPane)
+            elseif ItemPanelState.SelectedItem then
+                pcall(UpdateActionButtons)
+            end
+        end)
+    end
+
+    RebindTargetWatchers = function()
+        DisconnectConnList(ItemPanelState.TargetConns)
+        if not ItemPanelState.Visible or not Sp3arParvus.Active then return end
+
+        local target = EnsureValidTarget()
+
+        -- Watch player joins/leaves so dropdown stays current and leaving target resets cleanly
+        TrackLocalConn(ItemPanelState.TargetConns, Players.PlayerRemoving:Connect(function(plr)
+            if ItemPanelState.Target and ItemPanelState.Target.kind == "Player" and ItemPanelState.Target.player == plr then
+                ItemPanelState.Target = { kind = "Player", player = LocalPlayer }
+                ItemPanelState.SelectedItem = nil
+                SetStatus(plr.Name .. " left — switched target to LocalPlayer.", UI_THEME.TextDark)
+                RebindTargetWatchers()
+                RefreshInventoryList()
+                RefreshInspectorPane()
+            elseif ItemPanelState.DropdownOpen then
+                RefreshTargetDropdown()
+            end
+        end))
+
+        TrackLocalConn(ItemPanelState.TargetConns, Players.PlayerAdded:Connect(function()
+            if ItemPanelState.DropdownOpen then
+                RefreshTargetDropdown()
+            end
+        end))
+
+        if target.kind == "Player" then
+            local plr = target.player
+            if not plr then return end
+
+            local function watchChildren(container)
+                if not container then return end
+                TrackLocalConn(ItemPanelState.TargetConns, container.ChildAdded:Connect(function()
+                    ScheduleInventoryRefresh()
+                end))
+                TrackLocalConn(ItemPanelState.TargetConns, container.ChildRemoved:Connect(function()
+                    ScheduleInventoryRefresh()
+                end))
+            end
+
+            watchChildren(plr.Character)
+            watchChildren(plr:FindFirstChildOfClass("Backpack"))
+
+            -- Also watch custom inventory folders directly under player or character
+            for _, child in ipairs(plr:GetChildren()) do
+                if (child:IsA("Folder") or child:IsA("Configuration")) and not IGNORED_PLAYER_CONTAINERS[child.Name] then
+                    watchChildren(child)
+                end
+            end
+
+            -- Rebind on respawn / new Backpack instance
+            TrackLocalConn(ItemPanelState.TargetConns, plr.CharacterAdded:Connect(function()
+                task.defer(function()
+                    if ItemPanelState.Visible and Sp3arParvus.Active then
+                        RebindTargetWatchers()
+                        ScheduleInventoryRefresh()
+                    end
+                end)
+            end))
+
+            TrackLocalConn(ItemPanelState.TargetConns, plr.CharacterRemoving:Connect(function()
+                ScheduleInventoryRefresh()
+            end))
+
+            TrackLocalConn(ItemPanelState.TargetConns, plr.ChildAdded:Connect(function(child)
+                if child:IsA("Backpack") or child:IsA("Folder") or child:IsA("Configuration") then
+                    task.defer(function()
+                        if ItemPanelState.Visible and Sp3arParvus.Active then
+                            RebindTargetWatchers()
+                            ScheduleInventoryRefresh()
+                        end
+                    end)
+                end
+            end))
+
+            TrackLocalConn(ItemPanelState.TargetConns, plr.ChildRemoved:Connect(function(child)
+                if child:IsA("Backpack") or child:IsA("Folder") or child:IsA("Configuration") then
+                    ScheduleInventoryRefresh()
+                end
+            end))
+        elseif target.kind == "StarterPack" and StarterPackSvc then
+            TrackLocalConn(ItemPanelState.TargetConns, StarterPackSvc.ChildAdded:Connect(function()
+                ScheduleInventoryRefresh()
+            end))
+            TrackLocalConn(ItemPanelState.TargetConns, StarterPackSvc.ChildRemoved:Connect(function()
+                ScheduleInventoryRefresh()
+            end))
+        elseif target.kind == "ReplicatedStorage" and ReplicatedStorageSvc then
+            TrackLocalConn(ItemPanelState.TargetConns, ReplicatedStorageSvc.DescendantAdded:Connect(function(desc)
+                if desc:IsA("Tool") then ScheduleInventoryRefresh() end
+            end))
+            TrackLocalConn(ItemPanelState.TargetConns, ReplicatedStorageSvc.DescendantRemoving:Connect(function(desc)
+                if desc:IsA("Tool") then ScheduleInventoryRefresh() end
+            end))
+        elseif target.kind == "Workspace" then
+            TrackLocalConn(ItemPanelState.TargetConns, Workspace.DescendantAdded:Connect(function(desc)
+                if desc:IsA("Tool") then ScheduleInventoryRefresh() end
+            end))
+            TrackLocalConn(ItemPanelState.TargetConns, Workspace.DescendantRemoving:Connect(function(desc)
+                if desc:IsA("Tool") then ScheduleInventoryRefresh() end
+            end))
+        end
+    end
+
+    -- ── Target Selector Dropdown ─────────────────────────────────────
+    CloseTargetDropdown = function()
+        ItemPanelState.DropdownOpen = false
+        DisconnectConnList(ItemPanelState.DropdownConns)
+        if ItemPanelUI.TargetDropdownOverlay then
+            ItemPanelUI.TargetDropdownOverlay.Visible = false
+        end
+    end
+
+    local function SelectTarget(newTarget)
+        ItemPanelState.Target = newTarget
+        ItemPanelState.SelectedItem = nil
+        CloseTargetDropdown()
+        RebindTargetWatchers()
+        RefreshInventoryList()
+        RefreshInspectorPane()
+        SetStatus("Viewing " .. GetTargetDisplayName(newTarget), UI_THEME.TextDark)
+    end
+
+    RefreshTargetDropdown = function()
+        local list = ItemPanelUI.TargetDropdownList
+        if not list then return end
+
+        DisconnectConnList(ItemPanelState.DropdownConns)
+        ClearScrollChildren(list)
+
+        local order = 0
+        local function addDropHeader(text)
+            order = order + 1
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, 0, 0, 18)
+            lbl.BackgroundTransparency = 1
+            lbl.Text = "  " .. text
+            lbl.FontFace = FONT_BOLD
+            lbl.TextSize = 9
+            lbl.TextColor3 = UI_THEME.Accent
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.LayoutOrder = order
+            lbl.Parent = list
+        end
+
+        local function addDropOption(text, targetSpec, isCurrent)
+            order = order + 1
+            local btn = Instance.new("TextButton")
+            btn.Size = UDim2.new(1, 0, 0, 24)
+            btn.BackgroundColor3 = isCurrent and Color3.fromRGB(64, 34, 52) or UI_THEME.Element
+            btn.BorderSizePixel = 0
+            btn.Text = "  " .. text
+            btn.FontFace = isCurrent and FONT_BOLD or FONT_REG
+            btn.TextSize = 11
+            btn.TextColor3 = isCurrent and Color3.new(1, 1, 1) or UI_THEME.Text
+            btn.TextXAlignment = Enum.TextXAlignment.Left
+            btn.TextTruncate = Enum.TextTruncate.AtEnd
+            btn.LayoutOrder = order
+            btn.ZIndex = 52
+            btn.Parent = list
+            MakeCorner(btn, 4)
+
+            TrackLocalConn(ItemPanelState.DropdownConns, btn.MouseButton1Click:Connect(function()
+                SelectTarget(targetSpec)
+            end))
+        end
+
+        local cur = EnsureValidTarget()
+
+        addDropHeader("LOCAL")
+        addDropOption(
+            "LocalPlayer (" .. LocalPlayer.Name .. ")",
+            { kind = "Player", player = LocalPlayer },
+            cur.kind == "Player" and cur.player == LocalPlayer
+        )
+
+        addDropHeader("WORLD CONTAINERS")
+        addDropOption("StarterPack", { kind = "StarterPack" }, cur.kind == "StarterPack")
+        addDropOption("ReplicatedStorage (Tools)", { kind = "ReplicatedStorage" }, cur.kind == "ReplicatedStorage")
+        addDropOption("Workspace (Loose Tools)", { kind = "Workspace" }, cur.kind == "Workspace")
+
+        -- Other players (strictly respecting DNR(Player) rules)
+        local others = {}
+        local isLocalDNR = DNR(LocalPlayer)
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                if isLocalDNR or not DNR(plr) then
+                    table.insert(others, plr)
+                end
+            end
+        end
+        table.sort(others, function(a, b) return a.Name:lower() < b.Name:lower() end)
+
+        addDropHeader("OTHER PLAYERS (" .. tostring(#others) .. ")")
+        if #others == 0 then
+            order = order + 1
+            local noneLbl = Instance.new("TextLabel")
+            noneLbl.Size = UDim2.new(1, 0, 0, 20)
+            noneLbl.BackgroundTransparency = 1
+            noneLbl.Text = "  No other visible players."
+            noneLbl.FontFace = FONT_ITAL
+            noneLbl.TextSize = 10
+            noneLbl.TextColor3 = UI_THEME.TextDark
+            noneLbl.TextXAlignment = Enum.TextXAlignment.Left
+            noneLbl.LayoutOrder = order
+            noneLbl.Parent = list
+        else
+            for _, plr in ipairs(others) do
+                local eqCount = 0
+                if plr.Character then
+                    for _, c in ipairs(plr.Character:GetChildren()) do
+                        if c:IsA("Tool") then eqCount = eqCount + 1 end
+                    end
+                end
+                local label = (plr.DisplayName and plr.DisplayName ~= plr.Name)
+                    and string.format("%s (@%s)", plr.DisplayName, plr.Name)
+                    or plr.Name
+                if eqCount > 0 then
+                    label = label .. string.format("  [%d eq]", eqCount)
+                end
+                addDropOption(
+                    label,
+                    { kind = "Player", player = plr },
+                    cur.kind == "Player" and cur.player == plr
+                )
+            end
+        end
+    end
+
+    -- ── Main UI Construction ─────────────────────────────────────────
+    function CreateItemPanel()
+        if ItemPanelUI.MainFrame and ItemPanelUI.MainFrame.Parent then return end
+
+        DisconnectConnList(ItemPanelState.StaticConns)
+        EnsureScreenGui()
+        EnsureValidTarget()
+
+        local MainFrame = Instance.new("CanvasGroup")
+        MainFrame.Name = "ItemPanel"
+        MainFrame.Size = UDim2.fromOffset(740, 490)
+        MainFrame.Position = UDim2.fromScale(0.5, 0.5)
+        MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+        MainFrame.BackgroundColor3 = UI_THEME.Background
+        MainFrame.BorderSizePixel = 0
+        MainFrame.Visible = false
+        MainFrame.ClipsDescendants = true
+        MainFrame.Parent = ScreenGui
+
+        ApplyUIScale(MainFrame, Flags["Visuals/UIScale"] or 1)
+        MakeCorner(MainFrame, 8)
+        MakeStroke(MainFrame, Color3.fromRGB(62, 62, 68), 1)
+        UI.MakeDraggable(MainFrame)
+
+        -- ── Top Header Bar (38px) ────────────────────────────────────
+        local header = Instance.new("Frame")
+        header.Name = "Header"
+        header.Size = UDim2.new(1, 0, 0, 38)
+        header.BackgroundColor3 = UI_THEME.Sidebar
+        header.BorderSizePixel = 0
+        header.Parent = MainFrame
+        MakeCorner(header, 8)
+
+        local headerFix = Instance.new("Frame")
+        headerFix.Size = UDim2.new(1, 0, 0, 10)
+        headerFix.Position = UDim2.new(0, 0, 1, -10)
+        headerFix.BackgroundColor3 = UI_THEME.Sidebar
+        headerFix.BorderSizePixel = 0
+        headerFix.Parent = header
+
+        local title = Instance.new("TextLabel")
+        title.Name = "Title"
+        title.Size = UDim2.fromOffset(230, 38)
+        title.Position = UDim2.fromOffset(12, 0)
+        title.BackgroundTransparency = 1
+        title.Text = SAFE_MODE and "🎒 Item Panel  [SAFE MODE]" or "🎒 Item Panel"
+        title.FontFace = FONT_BOLD
+        title.TextSize = 15
+        title.TextColor3 = UI_THEME.Accent
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.Parent = header
+
+        local closeBtn = Instance.new("TextButton")
+        closeBtn.Name = "CloseBtn"
+        closeBtn.Size = UDim2.fromOffset(26, 26)
+        closeBtn.Position = UDim2.new(1, -32, 0.5, -13)
+        closeBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 56)
+        closeBtn.Text = "X"
+        closeBtn.FontFace = FONT_BOLD
+        closeBtn.TextSize = 13
+        closeBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
+        closeBtn.BorderSizePixel = 0
+        closeBtn.Parent = header
+        MakeCorner(closeBtn, 4)
+
+        local forceUnequipBtn = Instance.new("TextButton")
+        forceUnequipBtn.Name = "ForceUnequipBtn"
+        forceUnequipBtn.Size = UDim2.fromOffset(156, 26)
+        forceUnequipBtn.Position = UDim2.new(1, -194, 0.5, -13)
+        forceUnequipBtn.BackgroundColor3 = Color3.fromRGB(78, 36, 44)
+        forceUnequipBtn.Text = "Force Unequip (Ctrl+M)"
+        forceUnequipBtn.FontFace = FONT_BOLD
+        forceUnequipBtn.TextSize = 10
+        forceUnequipBtn.TextColor3 = Color3.fromRGB(255, 210, 220)
+        forceUnequipBtn.BorderSizePixel = 0
+        forceUnequipBtn.Parent = header
+        MakeCorner(forceUnequipBtn, 4)
+        MakeStroke(forceUnequipBtn, Color3.fromRGB(130, 56, 68), 1)
+
+        local forceBackpackBtn = Instance.new("TextButton")
+        forceBackpackBtn.Name = "ForceBackpackBtn"
+        forceBackpackBtn.Size = UDim2.fromOffset(172, 26)
+        forceBackpackBtn.Position = UDim2.new(1, -372, 0.5, -13)
+        forceBackpackBtn.BackgroundColor3 = UI_THEME.Element
+        forceBackpackBtn.Text = "Force Core Backpack: OFF"
+        forceBackpackBtn.FontFace = FONT_BOLD
+        forceBackpackBtn.TextSize = 10
+        forceBackpackBtn.TextColor3 = UI_THEME.Text
+        forceBackpackBtn.BorderSizePixel = 0
+        forceBackpackBtn.Parent = header
+        MakeCorner(forceBackpackBtn, 4)
+        MakeStroke(forceBackpackBtn, Color3.fromRGB(64, 64, 72), 1)
+
+        TrackLocalConn(ItemPanelState.StaticConns, closeBtn.MouseButton1Click:Connect(function()
+            SetItemPanelVisible(false)
+        end))
+
+        TrackLocalConn(ItemPanelState.StaticConns, forceUnequipBtn.MouseButton1Click:Connect(function()
+            ForceUnequipLocalTools("UI Button")
+        end))
+
+        TrackLocalConn(ItemPanelState.StaticConns, forceBackpackBtn.MouseButton1Click:Connect(function()
+            SetForceCoreBackpack(not ItemPanelState.ForceCoreBackpack)
+        end))
+
+        -- ── Target Selector Bar (34px) ───────────────────────────────
+        local targetBar = Instance.new("Frame")
+        targetBar.Name = "TargetBar"
+        targetBar.Size = UDim2.new(1, -12, 0, 30)
+        targetBar.Position = UDim2.fromOffset(6, 42)
+        targetBar.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+        targetBar.BorderSizePixel = 0
+        targetBar.Parent = MainFrame
+        MakeCorner(targetBar, 6)
+
+        local targetDropdownBtn = Instance.new("TextButton")
+        targetDropdownBtn.Name = "TargetDropdownBtn"
+        targetDropdownBtn.Size = UDim2.new(0.56, 0, 0, 24)
+        targetDropdownBtn.Position = UDim2.fromOffset(4, 3)
+        targetDropdownBtn.BackgroundColor3 = UI_THEME.Element
+        targetDropdownBtn.Text = "Target: " .. GetTargetDisplayName(ItemPanelState.Target) .. "  ▼"
+        targetDropdownBtn.FontFace = FONT_BOLD
+        targetDropdownBtn.TextSize = 11
+        targetDropdownBtn.TextColor3 = UI_THEME.Text
+        targetDropdownBtn.TextXAlignment = Enum.TextXAlignment.Left
+        targetDropdownBtn.TextTruncate = Enum.TextTruncate.AtEnd
+        targetDropdownBtn.BorderSizePixel = 0
+        targetDropdownBtn.Parent = targetBar
+        MakeCorner(targetDropdownBtn, 4)
+        MakeStroke(targetDropdownBtn, Color3.fromRGB(60, 60, 68), 1)
+
+        local tdPad = Instance.new("UIPadding")
+        tdPad.PaddingLeft = UDim.new(0, 8)
+        tdPad.PaddingRight = UDim.new(0, 8)
+        tdPad.Parent = targetDropdownBtn
+
+        local refreshBtn = Instance.new("TextButton")
+        refreshBtn.Name = "RefreshBtn"
+        refreshBtn.Size = UDim2.fromOffset(74, 24)
+        refreshBtn.Position = UDim2.new(0.56, 10, 0, 3)
+        refreshBtn.BackgroundColor3 = UI_THEME.Element
+        refreshBtn.Text = "↻ Refresh"
+        refreshBtn.FontFace = FONT_BOLD
+        refreshBtn.TextSize = 10
+        refreshBtn.TextColor3 = UI_THEME.Accent
+        refreshBtn.BorderSizePixel = 0
+        refreshBtn.Parent = targetBar
+        MakeCorner(refreshBtn, 4)
+
+        local itemCountLbl = Instance.new("TextLabel")
+        itemCountLbl.Name = "ItemCountLabel"
+        itemCountLbl.Size = UDim2.new(0.44, -96, 1, 0)
+        itemCountLbl.Position = UDim2.new(0.56, 90, 0, 0)
+        itemCountLbl.BackgroundTransparency = 1
+        itemCountLbl.Text = "0 item(s)"
+        itemCountLbl.FontFace = FONT_REG
+        itemCountLbl.TextSize = 11
+        itemCountLbl.TextColor3 = UI_THEME.TextDark
+        itemCountLbl.TextXAlignment = Enum.TextXAlignment.Right
+        itemCountLbl.Parent = targetBar
+
+        -- ── Split Body: Left Inventory Pane (38%) + Right Inspector (62%)
+        local bodyTop = 78
+        local bodyBottomMargin = 28
+
+        local leftPane = Instance.new("Frame")
+        leftPane.Name = "InventoryPane"
+        leftPane.Size = UDim2.new(0.38, -9, 1, -(bodyTop + bodyBottomMargin))
+        leftPane.Position = UDim2.fromOffset(6, bodyTop)
+        leftPane.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+        leftPane.BorderSizePixel = 0
+        leftPane.Parent = MainFrame
+        MakeCorner(leftPane, 6)
+
+        local invSearch = Instance.new("TextBox")
+        invSearch.Name = "InventorySearch"
+        invSearch.Size = UDim2.new(1, -10, 0, 24)
+        invSearch.Position = UDim2.fromOffset(5, 5)
+        invSearch.BackgroundColor3 = Color3.fromRGB(38, 38, 44)
+        invSearch.Text = ItemPanelState.InventorySearchText or ""
+        invSearch.PlaceholderText = "Filter items..."
+        invSearch.PlaceholderColor3 = UI_THEME.TextDark
+        invSearch.FontFace = FONT_REG
+        invSearch.TextSize = 11
+        invSearch.TextColor3 = UI_THEME.Text
+        invSearch.TextXAlignment = Enum.TextXAlignment.Left
+        invSearch.ClearTextOnFocus = false
+        invSearch.BorderSizePixel = 0
+        invSearch.Parent = leftPane
+        MakeCorner(invSearch, 4)
+        local invSPad = Instance.new("UIPadding")
+        invSPad.PaddingLeft = UDim.new(0, 7)
+        invSPad.Parent = invSearch
+
+        local invContent = Instance.new("ScrollingFrame")
+        invContent.Name = "InventoryContent"
+        invContent.Size = UDim2.new(1, -10, 1, -38)
+        invContent.Position = UDim2.fromOffset(5, 34)
+        invContent.BackgroundTransparency = 1
+        invContent.BorderSizePixel = 0
+        invContent.ScrollBarThickness = 4
+        invContent.ScrollBarImageColor3 = UI_THEME.Accent
+        invContent.CanvasSize = UDim2.new(0, 0, 0, 0)
+        invContent.Parent = leftPane
+
+        local invLayout = Instance.new("UIListLayout")
+        invLayout.Padding = UDim.new(0, 3)
+        invLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        invLayout.Parent = invContent
+
+        TrackLocalConn(ItemPanelState.StaticConns, invLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            invContent.CanvasSize = UDim2.new(0, 0, 0, invLayout.AbsoluteContentSize.Y + 6)
+        end))
+
+        TrackLocalConn(ItemPanelState.StaticConns, invSearch:GetPropertyChangedSignal("Text"):Connect(function()
+            ItemPanelState.InventorySearchText = invSearch.Text
+            RefreshInventoryList()
+        end))
+
+        -- ── Right Inspector Pane ─────────────────────────────────────
+        local rightPane = Instance.new("Frame")
+        rightPane.Name = "InspectorPane"
+        rightPane.Size = UDim2.new(0.62, -9, 1, -(bodyTop + bodyBottomMargin))
+        rightPane.Position = UDim2.new(0.38, 3, 0, bodyTop)
+        rightPane.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+        rightPane.BorderSizePixel = 0
+        rightPane.Parent = MainFrame
+        MakeCorner(rightPane, 6)
+
+        -- Inspector top bar (Title + Badge + Filter)
+        local inspTop = Instance.new("Frame")
+        inspTop.Name = "InspectorTop"
+        inspTop.Size = UDim2.new(1, 0, 0, 30)
+        inspTop.BackgroundColor3 = Color3.fromRGB(32, 32, 38)
+        inspTop.BorderSizePixel = 0
+        inspTop.Parent = rightPane
+        MakeCorner(inspTop, 6)
+
+        local inspTitle = Instance.new("TextLabel")
+        inspTitle.Name = "InspectorTitle"
+        inspTitle.Size = UDim2.new(0.46, -8, 1, 0)
+        inspTitle.Position = UDim2.fromOffset(8, 0)
+        inspTitle.BackgroundTransparency = 1
+        inspTitle.Text = "No Item Selected"
+        inspTitle.FontFace = FONT_BOLD
+        inspTitle.TextSize = 12
+        inspTitle.TextColor3 = UI_THEME.Accent
+        inspTitle.TextXAlignment = Enum.TextXAlignment.Left
+        inspTitle.TextTruncate = Enum.TextTruncate.AtEnd
+        inspTitle.Parent = inspTop
+
+        local inspBadge = Instance.new("TextLabel")
+        inspBadge.Name = "InspectorBadge"
+        inspBadge.Size = UDim2.fromOffset(78, 16)
+        inspBadge.Position = UDim2.new(0.46, 2, 0.5, -8)
+        inspBadge.BackgroundColor3 = Color3.fromRGB(50, 50, 58)
+        inspBadge.Text = "TOOL"
+        inspBadge.FontFace = FONT_BOLD
+        inspBadge.TextSize = 8
+        inspBadge.TextColor3 = Color3.new(1, 1, 1)
+        inspBadge.Visible = false
+        inspBadge.Parent = inspTop
+        MakeCorner(inspBadge, 3)
+
+        local inspSearch = Instance.new("TextBox")
+        inspSearch.Name = "InspectorSearch"
+        inspSearch.Size = UDim2.new(0.54, -88, 0, 22)
+        inspSearch.Position = UDim2.new(1, -5, 0.5, 0)
+        inspSearch.AnchorPoint = Vector2.new(1, 0.5)
+        inspSearch.BackgroundColor3 = Color3.fromRGB(44, 44, 52)
+        inspSearch.Text = ItemPanelState.PropertySearchText or ""
+        inspSearch.PlaceholderText = "Filter (fire, rate, ammo...)"
+        inspSearch.PlaceholderColor3 = UI_THEME.TextDark
+        inspSearch.FontFace = FONT_REG
+        inspSearch.TextSize = 10
+        inspSearch.TextColor3 = UI_THEME.Text
+        inspSearch.TextXAlignment = Enum.TextXAlignment.Left
+        inspSearch.ClearTextOnFocus = false
+        inspSearch.BorderSizePixel = 0
+        inspSearch.Parent = inspTop
+        MakeCorner(inspSearch, 4)
+        local isPad = Instance.new("UIPadding")
+        isPad.PaddingLeft = UDim.new(0, 6)
+        isPad.Parent = inspSearch
+
+        TrackLocalConn(ItemPanelState.StaticConns, inspSearch:GetPropertyChangedSignal("Text"):Connect(function()
+            ItemPanelState.PropertySearchText = inspSearch.Text
+            RefreshInspectorPane()
+        end))
+
+        -- Action Strip (2 rows of 3 compact buttons, 52px total)
+        local actionBar = Instance.new("Frame")
+        actionBar.Name = "ActionBar"
+        actionBar.Size = UDim2.new(1, -10, 0, 50)
+        actionBar.Position = UDim2.fromOffset(5, 34)
+        actionBar.BackgroundTransparency = 1
+        actionBar.Parent = rightPane
+
+        local function makeActionBtn(name, text, xScale, yOffset, wScale)
+            local btn = Instance.new("TextButton")
+            btn.Name = name
+            btn.Size = UDim2.new(wScale, -4, 0, 22)
+            btn.Position = UDim2.new(xScale, 2, 0, yOffset)
+            btn.BackgroundColor3 = UI_THEME.Element
+            btn.Text = text
+            btn.FontFace = FONT_BOLD
+            btn.TextSize = 10
+            btn.TextColor3 = UI_THEME.Text
+            btn.BorderSizePixel = 0
+            btn.Parent = actionBar
+            MakeCorner(btn, 4)
+            return btn
+        end
+
+        local cloneBtn       = makeActionBtn("CloneBtn",       "Clone to My Backpack", 0.00, 0,  0.34)
+        local cloneEquipBtn  = makeActionBtn("CloneEquipBtn",  "Clone & Equip",        0.34, 0,  0.32)
+        local deleteLocalBtn = makeActionBtn("DeleteLocalBtn", "Delete Local Copy",    0.66, 0,  0.34)
+
+        local scanModulesBtn = makeActionBtn("ScanModulesBtn", "Scan Module Configs",  0.00, 26, 0.34)
+        local revertBtn      = makeActionBtn("RevertBtn",      "Revert Changes",       0.34, 26, 0.32)
+        local copyPathBtn    = makeActionBtn("CopyPathBtn",    "Copy Full Path",       0.66, 26, 0.34)
+
+        TrackLocalConn(ItemPanelState.StaticConns, cloneBtn.MouseButton1Click:Connect(function()
+            CloneSelectedTool(false)
+        end))
+        TrackLocalConn(ItemPanelState.StaticConns, cloneEquipBtn.MouseButton1Click:Connect(function()
+            CloneSelectedTool(true)
+        end))
+        TrackLocalConn(ItemPanelState.StaticConns, deleteLocalBtn.MouseButton1Click:Connect(function()
+            DeleteLocalSelectedCopy()
+        end))
+        TrackLocalConn(ItemPanelState.StaticConns, scanModulesBtn.MouseButton1Click:Connect(function()
+            if ItemPanelState.SelectedItem then
+                ScanToolModuleConfigs(ItemPanelState.SelectedItem)
+            end
+        end))
+        TrackLocalConn(ItemPanelState.StaticConns, revertBtn.MouseButton1Click:Connect(function()
+            if ItemPanelState.SelectedItem then
+                RevertItemChanges(ItemPanelState.SelectedItem)
+            end
+        end))
+        TrackLocalConn(ItemPanelState.StaticConns, copyPathBtn.MouseButton1Click:Connect(function()
+            local item = ItemPanelState.SelectedItem
+            if not item or not item.Parent then return end
+            local ok, fullPath = pcall(function() return item:GetFullName() end)
+            if ok and fullPath then
+                CopyToClipboard(fullPath, "Full Path")
+            else
+                SetStatus("Failed to resolve full path.", UI_THEME.Fail)
+            end
+        end))
+
+        -- Contextual note strip
+        local inspNote = Instance.new("TextLabel")
+        inspNote.Name = "InspectorNote"
+        inspNote.Size = UDim2.new(1, -12, 0, 16)
+        inspNote.Position = UDim2.fromOffset(6, 86)
+        inspNote.BackgroundTransparency = 1
+        inspNote.Text = ""
+        inspNote.FontFace = FONT_ITAL
+        inspNote.TextSize = 9
+        inspNote.TextColor3 = UI_THEME.TextDark
+        inspNote.TextXAlignment = Enum.TextXAlignment.Left
+        inspNote.TextTruncate = Enum.TextTruncate.AtEnd
+        inspNote.Visible = false
+        inspNote.Parent = rightPane
+
+        -- Inspector ScrollingFrame
+        local inspContent = Instance.new("ScrollingFrame")
+        inspContent.Name = "InspectorContent"
+        inspContent.Size = UDim2.new(1, -10, 1, -108)
+        inspContent.Position = UDim2.fromOffset(5, 104)
+        inspContent.BackgroundTransparency = 1
+        inspContent.BorderSizePixel = 0
+        inspContent.ScrollBarThickness = 4
+        inspContent.ScrollBarImageColor3 = UI_THEME.Accent
+        inspContent.CanvasSize = UDim2.new(0, 0, 0, 0)
+        inspContent.Parent = rightPane
+
+        local inspLayout = Instance.new("UIListLayout")
+        inspLayout.Padding = UDim.new(0, 3)
+        inspLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        inspLayout.Parent = inspContent
+
+        TrackLocalConn(ItemPanelState.StaticConns, inspLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            inspContent.CanvasSize = UDim2.new(0, 0, 0, inspLayout.AbsoluteContentSize.Y + 8)
+        end))
+
+        -- ── Bottom Status Bar (22px) ─────────────────────────────────
+        local statusBar = Instance.new("Frame")
+        statusBar.Name = "StatusBar"
+        statusBar.Size = UDim2.new(1, -12, 0, 20)
+        statusBar.Position = UDim2.new(0, 6, 1, -24)
+        statusBar.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+        statusBar.BorderSizePixel = 0
+        statusBar.Parent = MainFrame
+        MakeCorner(statusBar, 4)
+
+        local statusLbl = Instance.new("TextLabel")
+        statusLbl.Name = "StatusLabel"
+        statusLbl.Size = UDim2.new(1, -12, 1, 0)
+        statusLbl.Position = UDim2.fromOffset(6, 0)
+        statusLbl.BackgroundTransparency = 1
+        statusLbl.Text = "Ready — Ctrl+J toggles Item Panel | Ctrl+M force-unequips & unlocks cursor."
+        statusLbl.FontFace = FONT_REG
+        statusLbl.TextSize = 10
+        statusLbl.TextColor3 = UI_THEME.TextDark
+        statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+        statusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        statusLbl.Parent = statusBar
+
+        -- ── Target Dropdown Overlay (inside MainFrame, high ZIndex) ──
+        local dropOverlay = Instance.new("Frame")
+        dropOverlay.Name = "TargetDropdownOverlay"
+        dropOverlay.Size = UDim2.new(0.55, 0, 0, 260)
+        dropOverlay.Position = UDim2.fromOffset(10, 72)
+        dropOverlay.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+        dropOverlay.BorderSizePixel = 0
+        dropOverlay.Visible = false
+        dropOverlay.ZIndex = 50
+        dropOverlay.Parent = MainFrame
+        MakeCorner(dropOverlay, 6)
+        MakeStroke(dropOverlay, UI_THEME.Accent, 1)
+
+        local dropList = Instance.new("ScrollingFrame")
+        dropList.Name = "TargetDropdownList"
+        dropList.Size = UDim2.new(1, -8, 1, -8)
+        dropList.Position = UDim2.fromOffset(4, 4)
+        dropList.BackgroundTransparency = 1
+        dropList.BorderSizePixel = 0
+        dropList.ScrollBarThickness = 4
+        dropList.ScrollBarImageColor3 = UI_THEME.Accent
+        dropList.ZIndex = 51
+        dropList.CanvasSize = UDim2.new(0, 0, 0, 0)
+        dropList.Parent = dropOverlay
+
+        local dropLayout = Instance.new("UIListLayout")
+        dropLayout.Padding = UDim.new(0, 2)
+        dropLayout.SortOrder = Enum.SortOrder.LayoutOrder
+        dropLayout.Parent = dropList
+
+        TrackLocalConn(ItemPanelState.StaticConns, dropLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+            dropList.CanvasSize = UDim2.new(0, 0, 0, dropLayout.AbsoluteContentSize.Y + 4)
+        end))
+
+        TrackLocalConn(ItemPanelState.StaticConns, targetDropdownBtn.MouseButton1Click:Connect(function()
+            if ItemPanelState.DropdownOpen then
+                CloseTargetDropdown()
+            else
+                ItemPanelState.DropdownOpen = true
+                RefreshTargetDropdown()
+                dropOverlay.Visible = true
+            end
+        end))
+
+        TrackLocalConn(ItemPanelState.StaticConns, refreshBtn.MouseButton1Click:Connect(function()
+            RebindTargetWatchers()
+            RefreshInventoryList()
+            RefreshInspectorPane()
+            SetStatus("Refreshed " .. GetTargetDisplayName(ItemPanelState.Target) .. ".", UI_THEME.TextDark)
+        end))
+
+        -- Store UI refs
+        ItemPanelUI.MainFrame = MainFrame
+        ItemPanelUI.ForceBackpackBtn = forceBackpackBtn
+        ItemPanelUI.ForceUnequipBtn = forceUnequipBtn
+        ItemPanelUI.TargetDropdownBtn = targetDropdownBtn
+        ItemPanelUI.TargetDropdownOverlay = dropOverlay
+        ItemPanelUI.TargetDropdownList = dropList
+        ItemPanelUI.ItemCountLabel = itemCountLbl
+        ItemPanelUI.InventorySearch = invSearch
+        ItemPanelUI.InventoryContent = invContent
+        ItemPanelUI.InspectorTitle = inspTitle
+        ItemPanelUI.InspectorBadge = inspBadge
+        ItemPanelUI.InspectorNote = inspNote
+        ItemPanelUI.InspectorSearch = inspSearch
+        ItemPanelUI.InspectorContent = inspContent
+        ItemPanelUI.CloneBtn = cloneBtn
+        ItemPanelUI.CloneEquipBtn = cloneEquipBtn
+        ItemPanelUI.DeleteLocalBtn = deleteLocalBtn
+        ItemPanelUI.CopyPathBtn = copyPathBtn
+        ItemPanelUI.ScanModulesBtn = scanModulesBtn
+        ItemPanelUI.RevertBtn = revertBtn
+        ItemPanelUI.StatusLabel = statusLbl
+
+        UpdateForceBackpackVisual()
+        UpdateActionButtons()
+        pcall(UpdateScreenUIOpacity)
+    end
+
+    function UpdateItemPanelUI()
+        if not ItemPanelUI.MainFrame then return end
+        RefreshInventoryList()
+        RefreshInspectorPane()
+    end
+
+    local syncingToggle = false
+    function SetItemPanelVisible(state, skipUpdater)
+        state = state and true or false
+        if syncingToggle then return end
+        syncingToggle = true
+
+        ItemPanelState.Visible = state
+        Flags["Misc/ItemPanel"] = state
+
+        if state then
+            if not ItemPanelUI.MainFrame or not ItemPanelUI.MainFrame.Parent then
+                CreateItemPanel()
+            end
+            ItemPanelUI.MainFrame.Visible = true
+            RebindTargetWatchers()
+            RefreshInventoryList()
+            RefreshInspectorPane()
+        else
+            CloseTargetDropdown()
+            DisconnectConnList(ItemPanelState.TargetConns)
+            if ItemPanelUI.MainFrame then
+                ItemPanelUI.MainFrame.Visible = false
+            end
+        end
+
+        if not skipUpdater then
+            local updater = UIState.Updaters["Misc/ItemPanel"]
+            if updater then
+                pcall(updater, state)
+            end
+        end
+        syncingToggle = false
+    end
+
+    function ToggleItemPanel()
+        SetItemPanelVisible(not ItemPanelState.Visible)
+        UI.Notify("Item Panel", "Item Panel is now " .. (ItemPanelState.Visible and "ON" or "OFF"), 2)
+    end
+
+    function CleanupItemPanel()
+        if ItemPanelState.ForceBackpackConn then
+            pcall(function()
+                if ItemPanelState.ForceBackpackConn.Connected then
+                    ItemPanelState.ForceBackpackConn:Disconnect()
+                end
+            end)
+            ItemPanelState.ForceBackpackConn = nil
+        end
+
+        if ItemPanelState.ForceCoreBackpack and ItemPanelState.OriginalCoreBackpack ~= nil then
+            pcall(StarterGuiSvc.SetCoreGuiEnabled, StarterGuiSvc, Enum.CoreGuiType.Backpack, ItemPanelState.OriginalCoreBackpack)
+        end
+
+        DisconnectConnList(ItemPanelState.TargetConns)
+        DisconnectConnList(ItemPanelState.ListConns)
+        DisconnectConnList(ItemPanelState.InspectorConns)
+        DisconnectConnList(ItemPanelState.DropdownConns)
+        DisconnectConnList(ItemPanelState.StaticConns)
+
+        if ItemPanelUI.MainFrame then
+            pcall(function() ItemPanelUI.MainFrame:Destroy() end)
+        end
+
+        ItemPanelState.Visible = false
+        ItemPanelState.ForceCoreBackpack = false
+        ItemPanelState.OriginalCoreBackpack = nil
+        ItemPanelState.Target = nil
+        ItemPanelState.SelectedItem = nil
+        ItemPanelState.InventorySearchText = ""
+        ItemPanelState.PropertySearchText = ""
+        ItemPanelState.DropdownOpen = false
+        ItemPanelState.RefreshPending = false
+        table.clear(ItemPanelState.LockedFields)
+        table.clear(ItemPanelState.Originals)
+        table.clear(ItemPanelState.ScannedModules)
+        table.clear(ItemPanelState.ClientClones)
+
+        for k in pairs(ItemPanelUI) do
+            ItemPanelUI[k] = nil
+        end
+    end
 end
 
 local function ClearFrame(container)
@@ -10197,153 +12520,6 @@ function UpdateAdvancedPlayerList()
 end
 
 local ExplorerCounter = 0
-local function UpdateItemPropertyPane(instance)
-    local content = ItemPanelUI.PropertyContent
-    if not content then return end
-
-    for _, child in ipairs(content:GetChildren()) do
-        if child:IsA("Frame") then child:Destroy() end
-    end
-
-    local searchText = ItemPanelState.PropertySearchText
-    local path = GetItemUniquePath(instance)
-    local lockedProps = ItemPanelState.lockedProperties[path] or {}
-
-    local categories = {"Data", "Appearance", "Behavior", "Stats", "Transform"}
-
-    for _, catName in ipairs(categories) do
-        local catProps = PROPERTY_CATEGORIES[catName]
-        local catHasAny = false
-
-        for _, prop in ipairs(catProps) do
-            if searchText == "" or prop:lower():find(searchText) then
-                local success, val = pcall(function() return instance[prop] end)
-                if success and val ~= nil then
-                    catHasAny = true
-                    break
-                end
-            end
-        end
-
-        if catHasAny then
-            local catHeader = Instance.new("Frame")
-            catHeader.Size = UDim2.new(1, 0, 0, 20)
-            catHeader.BackgroundTransparency = 1
-            catHeader.Parent = content
-
-            local catLabel = Instance.new("TextLabel")
-            catLabel.Size = UDim2.new(1, -10, 1, 0)
-            catLabel.Position = UDim2.fromOffset(5, 0)
-            catLabel.BackgroundTransparency = 1
-            catLabel.Text = "v " .. catName
-            catLabel.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-            catLabel.TextSize = 11
-            catLabel.TextColor3 = UI_THEME.TextDark
-            catLabel.TextXAlignment = Enum.TextXAlignment.Left
-            catLabel.Parent = catHeader
-
-            for _, prop in ipairs(catProps) do
-                if searchText == "" or prop:lower():find(searchText) then
-                    local success, val = pcall(function() return instance[prop] end)
-                    if success and val ~= nil then
-                        local isLocked = lockedProps[prop] ~= nil
-
-                        local row = Instance.new("Frame")
-                        row.Size = UDim2.new(1, 0, 0, 30)
-                        row.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-                        row.BackgroundTransparency = 0.5
-                        row.BorderSizePixel = 0
-                        row.Parent = content
-
-                        local lockBtn = Instance.new("TextButton")
-                        lockBtn.Size = UDim2.new(0, 20, 0, 20)
-                        lockBtn.Position = UDim2.new(0, 5, 0.5, -10)
-                        lockBtn.BackgroundTransparency = 1
-                        lockBtn.Text = isLocked and "🔒" or "🔓"
-                        lockBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-                        lockBtn.TextSize = 12
-                        lockBtn.TextColor3 = isLocked and UI_THEME.Accent or UI_THEME.TextDark
-                        lockBtn.Parent = row
-
-                        TrackConnection(lockBtn.MouseButton1Click:Connect(function()
-                            if not ItemPanelState.lockedProperties[path] then
-                                ItemPanelState.lockedProperties[path] = {}
-                            end
-                            if ItemPanelState.lockedProperties[path][prop] ~= nil then
-                                ItemPanelState.lockedProperties[path][prop] = nil
-                                if not next(ItemPanelState.lockedProperties[path]) then
-                                    ItemPanelState.lockedProperties[path] = nil
-                                end
-                                lockBtn.Text = "🔓"
-                                lockBtn.TextColor3 = UI_THEME.TextDark
-                            else
-                                ItemPanelState.lockedProperties[path][prop] = instance[prop]
-                                lockBtn.Text = "🔒"
-                                lockBtn.TextColor3 = UI_THEME.Accent
-                            end
-                        end))
-
-                        local nameLabel = Instance.new("TextLabel")
-                        nameLabel.Size = UDim2.new(0.4, -30, 1, 0)
-                        nameLabel.Position = UDim2.fromOffset(30, 0)
-                        nameLabel.BackgroundTransparency = 1
-                        nameLabel.Text = prop
-                        nameLabel.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-                        nameLabel.TextSize = 10
-                        nameLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
-                        nameLabel.TextXAlignment = Enum.TextXAlignment.Left
-                        nameLabel.Parent = row
-
-                        local valInput = Instance.new("TextBox")
-                        valInput.Size = UDim2.new(0.6, -10, 0.8, 0)
-                        valInput.Position = UDim2.new(0.4, 5, 0.1, 0)
-                        valInput.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
-                        valInput.Text = tostring(val)
-                        valInput.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-                        valInput.TextSize = 10
-                        valInput.TextColor3 = Color3.new(1, 1, 1)
-                        valInput.ClearTextOnFocus = false
-                        valInput.Parent = row
-                        local viCorner = Instance.new("UICorner"); viCorner.CornerRadius = UDim.new(0, 4); viCorner.Parent = valInput
-
-                        TrackConnection(valInput.FocusLost:Connect(function()
-                            local newVal = valInput.Text
-                            local currentVal = instance[prop]
-                            local typeName = typeof(currentVal)
-
-                            local finalVal = nil
-                            if typeName == "number" then
-                                finalVal = tonumber(newVal)
-                            elseif typeName == "boolean" then
-                                finalVal = (newVal:lower() == "true")
-                            elseif typeName == "string" then
-                                finalVal = newVal
-                            elseif typeName == "Vector3" then
-                                local parts = string.split(newVal, ",")
-                                if #parts == 3 then
-                                    finalVal = Vector3.new(tonumber(parts[1]), tonumber(parts[2]), tonumber(parts[3]))
-                                end
-                            elseif typeName == "Color3" then
-                                local parts = string.split(newVal, ",")
-                                if #parts == 3 then
-                                    finalVal = Color3.new(tonumber(parts[1])/255, tonumber(parts[2])/255, tonumber(parts[3])/255)
-                                end
-                            end
-
-                            if finalVal ~= nil then
-                                pcall(SafeSetProp, instance, prop, finalVal)
-                                if ItemPanelState.lockedProperties[path] and ItemPanelState.lockedProperties[path][prop] ~= nil then
-                                    ItemPanelState.lockedProperties[path][prop] = finalVal
-                                end
-                            end
-                            valInput.Text = tostring(instance[prop])
-                        end))
-                    end
-                end
-            end
-        end
-    end
-end
 
 local function UpdatePropertyPane(instance)
     local content = AdvancedPlayerPanelUI.PropertyContent
@@ -10456,118 +12632,6 @@ local function UpdatePropertyPane(instance)
     end
 end
 
-local function VisualizeItemInstance(instance, content, depth)
-    if depth > 10 then return end
-
-    local success, children = pcall(function() return instance:GetChildren() end)
-    if not success then return end
-    table.sort(children, function(a, b) return a.Name < b.Name end)
-
-    for _, child in ipairs(children) do
-        pcall(function()
-            local path = GetItemUniquePath(child)
-            local isExpanded = ItemPanelState.explorerExpanded[path]
-            local isSelected = ItemPanelState.explorerSelected == path
-            local hasChildren = #child:GetChildren() > 0
-
-            ItemPanelUI.ExplorerCounter = ItemPanelUI.ExplorerCounter + 1
-            local row = Instance.new("Frame")
-            row.Size = UDim2.new(1, 0, 0, 24)
-            row.BackgroundColor3 = isSelected and UI_THEME.Accent or UI_THEME.Element
-            row.BackgroundTransparency = isSelected and 0.5 or 1
-            row.BorderSizePixel = 0
-            row.LayoutOrder = ItemPanelUI.ExplorerCounter
-            row.Parent = content
-
-            local indent = depth * 12
-
-            if hasChildren then
-                local toggleBtn = Instance.new("TextButton")
-                toggleBtn.Size = UDim2.new(0, 20, 1, 0)
-                toggleBtn.Position = UDim2.fromOffset(indent, 0)
-                toggleBtn.BackgroundTransparency = 1
-                toggleBtn.Text = isExpanded and "▼" or "▶"
-                toggleBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-                toggleBtn.TextSize = 10
-                toggleBtn.TextColor3 = UI_THEME.Accent
-                toggleBtn.Parent = row
-
-                TrackConnection(toggleBtn.MouseButton1Click:Connect(function()
-                    ItemPanelState.explorerExpanded[path] = not ItemPanelState.explorerExpanded[path]
-                    UpdateItemPanelUI()
-                end))
-            end
-
-            local selectBtn = Instance.new("TextButton")
-            selectBtn.Size = UDim2.new(1, -(indent + 25), 1, 0)
-            selectBtn.Position = UDim2.fromOffset(indent + 20, 0)
-            selectBtn.BackgroundTransparency = 1
-            selectBtn.Text = child.Name .. " (" .. child.ClassName .. ")"
-            selectBtn.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
-            selectBtn.TextSize = 11
-            selectBtn.TextColor3 = isSelected and Color3.new(1, 1, 1) or UI_THEME.Text
-            selectBtn.TextXAlignment = Enum.TextXAlignment.Left
-            selectBtn.Parent = row
-
-            TrackConnection(selectBtn.MouseButton1Click:Connect(function()
-                ItemPanelState.explorerSelected = (ItemPanelState.explorerSelected == path) and nil or path
-                ItemPanelState.selectedItem = ItemPanelState.explorerSelected
-                UpdateItemPanelUI()
-                if ItemPanelState.explorerSelected then
-                    UpdateItemPropertyPane(child)
-                end
-            end))
-
-            if isExpanded then
-                VisualizeItemInstance(child, content, depth + 1)
-            end
-        end)
-    end
-end
-
-function UpdateItemPanelUI()
-    if not ItemPanelUI.ExplorerContent then return end
-    ItemPanelUI.ExplorerCounter = 0
-
-    for _, child in ipairs(ItemPanelUI.ExplorerContent:GetChildren()) do
-        if not child:IsA("UIListLayout") then child:Destroy() end
-    end
-
-    local backpack = LocalPlayer:FindFirstChild("Backpack")
-    local character = LocalPlayer.Character
-
-    local function createSection(name)
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, 0, 0, 25)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = "  " .. name:upper()
-        lbl.FontFace = Font.fromName("Montserrat", Enum.FontWeight.Bold, Enum.FontStyle.Normal)
-        lbl.TextSize = 12
-        lbl.TextColor3 = UI_THEME.Accent
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.LayoutOrder = ItemPanelUI.ExplorerCounter
-        lbl.Parent = ItemPanelUI.ExplorerContent
-        ItemPanelUI.ExplorerCounter = ItemPanelUI.ExplorerCounter + 1
-    end
-
-    if backpack then
-        createSection("Backpack")
-        for _, item in ipairs(backpack:GetChildren()) do
-            if item:IsA("Tool") or item:IsA("Accessory") then
-                VisualizeItemInstance(item, ItemPanelUI.ExplorerContent, 0)
-            end
-        end
-    end
-
-    if character then
-        createSection("Character")
-        for _, item in ipairs(character:GetChildren()) do
-            if item:IsA("Tool") or item:IsA("Accessory") then
-                VisualizeItemInstance(item, ItemPanelUI.ExplorerContent, 0)
-            end
-        end
-    end
-end
 
 local function VisualizeInstance(instance, content, depth)
     if depth > 8 then return end
@@ -13472,7 +15536,9 @@ function Cleanup()
         pcall(_G.StopFreecamFunc)
     end
     pcall(function()
-        game:GetService("ContextActionService"):UnbindAction("FreecamToggle")
+        local cas = game:GetService("ContextActionService")
+        cas:UnbindAction("FreecamToggle")
+        cas:UnbindAction("Sp3arParvusShortcuts")
     end)
 
     if MouseModeSwitcherState then
@@ -13707,19 +15773,9 @@ function Cleanup()
     AdvancedPlayerPanelUI.PropertyContent = nil
     AdvancedPlayerPanelUI.PropertySearch = nil
 
-    if ItemPanelUI.MainFrame then
-        pcall(function() ItemPanelUI.MainFrame:Destroy() end)
+    if CleanupItemPanel then
+        pcall(CleanupItemPanel)
     end
-    ItemPanelState.Visible = false
-    table.clear(ItemPanelState.lockedProperties)
-    ItemPanelState.selectedItem = nil
-    table.clear(ItemPanelState.explorerExpanded)
-    ItemPanelState.explorerSelected = nil
-    ItemPanelUI.MainFrame = nil
-    ItemPanelUI.ExplorerContent = nil
-    ItemPanelUI.PropertyContent = nil
-    ItemPanelUI.PropertyFrame = nil
-    ItemPanelUI.PropertySearch = nil
 
     if WorkspaceTracker and WorkspaceTracker.Cleanup then
         WorkspaceTracker.Cleanup()
@@ -13817,7 +15873,7 @@ local KeyboardRows = {
         {Text = "F", Key = "F", Width = 1, KeyCode = Enum.KeyCode.F, Name = "Toggle Fullbright", Action = "Ctrl + F", Desc = "Toggles full bright lighting, removing shadows.", StatusKey = "Visuals/Fullbright"},
         {Text = "G", Key = "G", Width = 1, KeyCode = Enum.KeyCode.G, Name = "Toggle Ghost Mode", Action = "Ctrl + G", Desc = "Toggles Ghost Mode (character transparency & noclip).", StatusKey = "Settings/GhostMode"},
         {Text = "H", Key = "H", Width = 1, KeyCode = Enum.KeyCode.H, Name = "World Humanoids / Headshot Mode", Action = "Ctrl+H / Ctrl+Shift+H", Desc = "Toggles nearby World Humanoid tracking / lock (Ctrl+H), or headshot-only vs all-body tracking (Ctrl+Shift+H).", StatusKey = "H_DualStatus"},
-        {Text = "J", Key = "J", Width = 1, KeyCode = Enum.KeyCode.J, Name = "Toggle Item Panel", Action = "Ctrl + J", Desc = "Toggles visibility of the item panel HUD.", StatusKey = "Misc/ItemPanel"},
+        {Text = "J", Key = "J", Width = 1, KeyCode = Enum.KeyCode.J, Name = "Toggle Item Panel", Action = "Ctrl + J", Desc = "Toggles the Item Panel (Backpack & Inventory Manager / Item Data Tester).", StatusKey = "Misc/ItemPanel"},
         {Text = "K", Key = "K", Width = 1, KeyCode = Enum.KeyCode.K, Name = "PlayerPage Shortcut", Action = "Ctrl + K", Desc = "Opens menu and navigates directly to the PlayerPage tab."},
         {Text = "L", Width = 1},
         {Text = ";", Width = 1},
@@ -13833,7 +15889,7 @@ local KeyboardRows = {
         {Text = "V", Width = 1},
         {Text = "B", Key = "B", Width = 1, KeyCode = Enum.KeyCode.B, Name = "Clickbreak State", Action = "Ctrl + B", Desc = "Toggles click-to-break collision debugger (Br3ak3r).", StatusKey = "Br3ak3r/Enabled"},
         {Text = "N", Key = "N", Width = 1, KeyCode = Enum.KeyCode.N, Name = "Toggle FullDark", Action = "Ctrl + N", Desc = "Toggles full dark lighting mode.", StatusKey = "Visuals/FullDark"},
-        {Text = "M", Width = 1},
+        {Text = "M", Key = "M", Width = 1, KeyCode = Enum.KeyCode.M, Name = "Force Unequip & Unlock Cursor", Action = "Ctrl + M", Desc = "Force-unequips all local tools (with fallback reparent) and unlocks a center-locked cursor."},
         {Text = ",", Width = 1},
         {Text = ".", Key = "Period", Width = 1, KeyCode = Enum.KeyCode.Period, Name = "Toggle Information Display", Action = "Ctrl + .", Desc = "Toggles the Information Display overlay.", StatusKey = "Visuals/InformationDisplay"},
         {Text = "/", Width = 1},
@@ -18248,19 +20304,11 @@ end)
 UI.CreateButton(MiscTab, "Undo Last Highlight (Ctrl+Shift+Z)", unhighlightLast)
 
 UI.CreateSection(MiscTab, "Utilities")
-UI.CreateToggle(MiscTab, "Toggle Item Panel", "Misc/ItemPanel", Flags["Misc/ItemPanel"], function(state)
-    ItemPanelState.Visible = state
-    if state then
-        if not ItemPanelUI.MainFrame then
-            CreateItemPanel()
-        end
-        UpdateItemPanelUI()
-        ItemPanelUI.MainFrame.Visible = true
-    else
-        if ItemPanelUI.MainFrame then
-            ItemPanelUI.MainFrame.Visible = false
-        end
-    end
+UI.CreateToggle(MiscTab, "Toggle Item Panel (Ctrl+J)", "Misc/ItemPanel", Flags["Misc/ItemPanel"], function(state)
+    SetItemPanelVisible(state, true)
+end)
+UI.CreateButton(MiscTab, "Force Unequip & Unlock Cursor (Ctrl+M)", function()
+    ForceUnequipLocalTools("Menu")
 end)
 UI.CreateToggle(MiscTab, "Q-Teleport — Press Ctrl+Q to tp to mouse position", "Misc/QTeleport", Flags["Misc/QTeleport"], function(state)
     Flags["Misc/QTeleport"] = state
@@ -18712,6 +20760,17 @@ TrackConnection(Players.PlayerRemoving:Connect(function(player)
 end))
 
 TrackConnection(Services.UserInputService.InputBegan:Connect(function(input, gameProcessed)
+
+    -- Global Force-Unequip & Cursor Unlock (Ctrl + M): intentionally does NOT bail on gameProcessed
+    if input.KeyCode == Enum.KeyCode.M
+        and Services.UserInputService:GetFocusedTextBox() == nil
+        and (Services.UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+            or Services.UserInputService:IsKeyDown(Enum.KeyCode.RightControl))
+    then
+        if ForceUnequipLocalTools then
+            ForceUnequipLocalTools("Ctrl+M")
+        end
+    end
 
     if input.KeyCode == Enum.KeyCode.LeftControl then
         Br3ak3rState.LEFT_CTRL_HELD = true
@@ -19214,24 +21273,8 @@ local function handleShortcuts(actionName, inputState, inputObject)
             end
             return Enum.ContextActionResult.Sink
         elseif inputObject.KeyCode == Enum.KeyCode.J then
-            ItemPanelState.Visible = not ItemPanelState.Visible
-            Flags["Misc/ItemPanel"] = ItemPanelState.Visible
-            local updater = UIState.Updaters["Misc/ItemPanel"]
-            if updater then updater(ItemPanelState.Visible) end
-
-            UI.Notify("Item Panel", "Item Panel is now " .. (ItemPanelState.Visible and "ON" or "OFF"))
-
-            if ItemPanelState.Visible then
-                if not ItemPanelUI.MainFrame then
-                    CreateItemPanel()
-                end
-                UpdateItemPanelUI()
-                ItemPanelUI.MainFrame.Visible = true
-            else
-                if ItemPanelUI.MainFrame then
-                    ItemPanelUI.MainFrame.Visible = false
-                end
-            end
+            ToggleItemPanel()
+            return Enum.ContextActionResult.Sink
         elseif inputObject.KeyCode == Enum.KeyCode.Up then
             if SAFE_MODE then
                 UI.Notify("Safe Mode", "Position Force is disabled while Safe Mode is ON.")

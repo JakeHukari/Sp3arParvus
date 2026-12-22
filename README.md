@@ -65,7 +65,7 @@ Execute the script in your testing environment workspace.
 
 ### Developer Utilities
 *   **PlayerPage**: Comprehensive player management including prioritizing, whitelisting, blacklisting, and team controls. Includes detailed property viewing, live data explorer property locking, and spectating for testing moderation and replication, along with join/leave notifications for tracked players.
-*   **Item Panel**: Robust item explorer and property editor for backpack and character tools.
+*   **Item Panel**: Full-featured Backpack & Inventory Manager / Item Data Tester supporting Force CoreGui Backpack override, direct equip/unequip, global Force-Unequip & cursor unlock (`Ctrl + M`), multi-target browsing (`LocalPlayer`, other players respecting `DNR`, `StarterPack`, `ReplicatedStorage`, `Workspace`, and custom inventory folders), live inspection & editing of Tool/Handle properties, Attributes, `ValueBase` descendants, opt-in `ModuleScript` config scanning, per-item revert/lock controls, and client-side tool cloning & path copying.
 *   **World Humanoid Editor**: Edit properties (WalkSpeed, JumpPower, Health, etc.) of any non-local Humanoid or NPC to test AI behavior and limits. Includes a Preset Manager for batch NPC editing with configurable target modes and update rates.
 *   **Br3ak3r (Collision Debugger)**: Isolate map geometry, remove physical obstacles, and disable collisions to analyze map structure and walk through walls.
 *   **H1ghL1ghter**: Highlight specific parts and instantly retrieve their full workspace paths.
@@ -119,6 +119,7 @@ Execute the script in your testing environment workspace.
 ### Developer Utilities
 *   **PlayerPage**: `Ctrl + K`
 *   **Item Panel**: `Ctrl + J`
+*   **Force Unequip & Unlock Cursor**: `Ctrl + M` (Unequips stuck tools and unlocks a center-locked mouse/camera)
 *   **Br3ak3r**: `Ctrl + B` to **Toggle** tool, `Ctrl + Z` to **Undo** last break, `Ctrl + X` to **Clear All** breaks
 *   **H1ghL1ghter**: `Ctrl + Shift + Z` to **Undo** last highlight, `Ctrl + Shift + X` to **Clear All** highlights
 
