@@ -1360,9 +1360,8 @@ local ZoomState = {
 }
 local MouseModeSwitcherState = {
     CurrentMode = nil, -- nil = Game Default, "Unlocked" = Free cursor, "CenterLocked" = Center locked (camera/aim/phys)
-    LEFT_ALT_HELD = false,
     RIGHT_ALT_HELD = false,
-    ComboActive = false,
+    RightAltActive = false,
     LastToggle = 0,
     StatusLabel = nil,
     UpdateUI = nil,
@@ -3783,7 +3782,7 @@ function UI.CreateWindow(title)
             MinimizedLabel.Visible = true
             MinButton.Text = "+"
             if fromKeybind then
-                UI.Notify("Menu", "Minimized with 'CapsLock'")
+                UI.Notify("Menu", "Minimized with 'Left-Alt'")
             end
         else
             MinimizedLabel.Visible = false
@@ -3799,7 +3798,7 @@ function UI.CreateWindow(title)
             Sidebar.Visible = true
             MinButton.Text = "X"
             if fromKeybind then
-                UI.Notify("Menu", "Restored with 'CapsLock'")
+                UI.Notify("Menu", "Restored with 'Left-Alt'")
             end
         end
     end
@@ -3822,7 +3821,7 @@ function UI.CreateWindow(title)
     UIState.ToggleVisible = ToggleVisible
 
     TrackConnection(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-        if input.KeyCode == Enum.KeyCode.CapsLock then
+        if input.KeyCode == Enum.KeyCode.LeftAlt then
             ToggleMinimize(true)
         end
     end))
@@ -15096,6 +15095,9 @@ return Enum.ContextActionResult.Sink
 end
 
 function MouseLockToggle(action, state, input)
+if Flags["Misc/MouseModeSwitcher"] then
+return Enum.ContextActionResult.Pass
+end
 if state == Enum.UserInputState.Begin then
 freecamMouseLocked = not freecamMouseLocked
 end
@@ -15125,7 +15127,7 @@ ContextActionService:BindActionAtPriority("FreecamGamepadButton",     GpButton, 
 ContextActionService:BindActionAtPriority("FreecamGamepadTrigger",    Trigger,    false, INPUT_PRIORITY, Enum.KeyCode.ButtonR2, Enum.KeyCode.ButtonL2)
 ContextActionService:BindActionAtPriority("FreecamGamepadThumbstick", Thumb,      false, INPUT_PRIORITY, Enum.KeyCode.Thumbstick1, Enum.KeyCode.Thumbstick2)
 ContextActionService:BindActionAtPriority("FreecamTeleport",          TeleportAction, false, INPUT_PRIORITY, Enum.KeyCode.T)
-ContextActionService:BindActionAtPriority("FreecamMouseLockToggle",   MouseLockToggle, false, INPUT_PRIORITY, Enum.KeyCode.LeftAlt)
+ContextActionService:BindActionAtPriority("FreecamMouseLockToggle",   MouseLockToggle, false, INPUT_PRIORITY, Enum.KeyCode.RightAlt)
 ContextActionService:BindActionAtPriority("FreecamDisableRMB",        function() return Enum.ContextActionResult.Sink end, false, INPUT_PRIORITY, Enum.UserInputType.MouseButton2)
 end
 
@@ -15353,7 +15355,7 @@ local function CreateFreecamUI()
         "↑/↓ - Adjust Speed Up/Down",
         "Shift - Slow Speed",
         "Scroll - Adjust FOV",
-        "L-Alt - Toggle Mouse Lock",
+        "R-Alt - Toggle Mouse Lock",
         "Ctrl+P - Toggle Freecam",
         "T - Teleport Here & Exit"
     }
@@ -15430,6 +15432,9 @@ _G.StopFreecamFunc = function()
     end
 end
 FreecamProxy.StopFreecam = _G.StopFreecamFunc
+FreecamProxy.SetMouseLocked = function(locked)
+    freecamMouseLocked = locked
+end
 
 CheckMacro = function(macro)
 for i = 1, #macro - 1 do
@@ -15461,16 +15466,16 @@ local function SetMouseMode(targetMode, silent)
     if targetMode == "Unlocked" then
         Services.UserInputService.MouseBehavior = Enum.MouseBehavior.Default
         pcall(function() Services.UserInputService.MouseIconEnabled = true end)
-        if _G.FreecamActive and freecamMouseLocked ~= nil then
-            freecamMouseLocked = false
+        if _G.FreecamActive and type(FreecamProxy.SetMouseLocked) == "function" then
+            FreecamProxy.SetMouseLocked(false)
         end
         if not silent then
             UI.Notify("Mouse Mode Switcher", "Mouse Mode: Switched to Unlocked (Free-Move)\nCursor freed for GUI interactions", 3)
         end
     elseif targetMode == "CenterLocked" then
         Services.UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-        if _G.FreecamActive and freecamMouseLocked ~= nil then
-            freecamMouseLocked = true
+        if _G.FreecamActive and type(FreecamProxy.SetMouseLocked) == "function" then
+            FreecamProxy.SetMouseLocked(true)
         end
         if not silent then
             UI.Notify("Mouse Mode Switcher", "Mouse Mode: Switched to Center-Locked\nPanning aims weapon / turns character", 3)
@@ -15519,9 +15524,8 @@ TrackConnection(Services.UserInputService:GetPropertyChangedSignal("MouseBehavio
 end))
 
 TrackConnection(Services.UserInputService.WindowFocusReleased:Connect(function()
-    MouseModeSwitcherState.LEFT_ALT_HELD = false
     MouseModeSwitcherState.RIGHT_ALT_HELD = false
-    MouseModeSwitcherState.ComboActive = false
+    MouseModeSwitcherState.RightAltActive = false
 end))
 
 function Cleanup()
@@ -15543,9 +15547,8 @@ function Cleanup()
 
     if MouseModeSwitcherState then
         MouseModeSwitcherState.CurrentMode = nil
-        MouseModeSwitcherState.LEFT_ALT_HELD = false
         MouseModeSwitcherState.RIGHT_ALT_HELD = false
-        MouseModeSwitcherState.ComboActive = false
+        MouseModeSwitcherState.RightAltActive = false
     end
 
     Sp3arParvus.Active = false
@@ -15866,7 +15869,7 @@ local KeyboardRows = {
         {Text = "pg up", Width = 1}
     },
     {
-        {Text = "caps", Key = "CapsLock", Width = 1.75, KeyCode = Enum.KeyCode.CapsLock, Name = "Open / Close Menu", Action = "CapsLock", Desc = "Opens or closes the main Sp3arParvus menu GUI."},
+        {Text = "caps", Width = 1.75},
         {Text = "A", Width = 1},
         {Text = "S", Width = 1},
         {Text = "D", Width = 1},
@@ -15900,9 +15903,9 @@ local KeyboardRows = {
     {
         {Text = "ctrl", Key = "Ctrl", Width = 1.25, KeyCode = Enum.KeyCode.LeftControl, Name = "Control Modifier", Action = "Ctrl (Held)", Desc = "Modifier key held to execute script keyboard shortcuts."},
         {Text = "❖", Width = 1.25},
-        {Text = "alt", Key = "LeftAlt", Width = 1.25, KeyCode = Enum.KeyCode.LeftAlt, Name = "Mouse Mode Switcher (Left Alt)", Action = "Right-Alt + Left-Alt", Desc = "Press Right-Alt and Left-Alt together to switch mouse mode between Center-Locked (aim/movement) and Unlocked (free mouse/GUI).", StatusKey = "MouseModeSwitcher"},
+        {Text = "alt", Key = "LeftAlt", Width = 1.25, KeyCode = Enum.KeyCode.LeftAlt, Name = "Open / Close Menu", Action = "Left-Alt", Desc = "Opens or closes the main Sp3arParvus menu GUI."},
         {Text = "space", Width = 5.5},
-        {Text = "alt", Key = "RightAlt", Width = 1.25, KeyCode = Enum.KeyCode.RightAlt, Name = "Mouse Mode Switcher (Right Alt)", Action = "Right-Alt + Left-Alt", Desc = "Press Right-Alt and Left-Alt together to switch mouse mode between Center-Locked (aim/movement) and Unlocked (free mouse/GUI).", StatusKey = "MouseModeSwitcher"},
+        {Text = "alt", Key = "RightAlt", Width = 1.25, KeyCode = Enum.KeyCode.RightAlt, Name = "Mouse Mode Switcher", Action = "Right-Alt", Desc = "Press Right-Alt to switch mouse mode between Center-Locked (aim/movement) and Unlocked (free mouse/GUI).", StatusKey = "MouseModeSwitcher"},
         {Text = "fn", Width = 1.25},
         {Text = "ctrl", Width = 1.25},
         {Text = "←", Key = "Left", Width = 1, KeyCode = Enum.KeyCode.Left, Name = "Position Force Left", Action = "Ctrl + Left", Desc = "Forces character position left by the configured distance."},
@@ -20327,7 +20330,7 @@ end)
 UI.CreateButton(MiscTab, "Unload Script", Cleanup)
 UI.CreateButton(MiscTab, "Force Reload (Reload latest script version from GitHub)", ForceReload)
 
-UI.CreateSection(MiscTab, "Mouse Mode Switcher (Right-Alt + Left-Alt)")
+UI.CreateSection(MiscTab, "Mouse Mode Switcher (Right-Alt)")
 UI.CreateToggle(MiscTab, "Enable Mouse-Mode-Switcher", "Misc/MouseModeSwitcher", Flags["Misc/MouseModeSwitcher"], function(state)
     Flags["Misc/MouseModeSwitcher"] = state
     if not state then
@@ -20780,14 +20783,10 @@ TrackConnection(Services.UserInputService.InputBegan:Connect(function(input, gam
         Br3ak3rState.CTRL_HELD = true
     elseif input.KeyCode == Enum.KeyCode.LeftShift or input.KeyCode == Enum.KeyCode.RightShift then
         H1ghl1ght3rState.SHIFT_HELD = true
-    elseif input.KeyCode == Enum.KeyCode.LeftAlt then
-        MouseModeSwitcherState.LEFT_ALT_HELD = true
-        if MouseModeSwitcherState.RIGHT_ALT_HELD or Services.UserInputService:IsKeyDown(Enum.KeyCode.RightAlt) then
-            TriggerMouseModeSwitcher()
-        end
     elseif input.KeyCode == Enum.KeyCode.RightAlt then
         MouseModeSwitcherState.RIGHT_ALT_HELD = true
-        if MouseModeSwitcherState.LEFT_ALT_HELD or Services.UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt) then
+        if Flags["Misc/MouseModeSwitcher"] and not MouseModeSwitcherState.RightAltActive then
+            MouseModeSwitcherState.RightAltActive = true
             TriggerMouseModeSwitcher()
         end
     end
@@ -20901,10 +20900,9 @@ TrackConnection(Services.UserInputService.InputEnded:Connect(function(input)
         if not UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and not UserInputService:IsKeyDown(Enum.KeyCode.RightShift) then
             H1ghl1ght3rState.SHIFT_HELD = false
         end
-    elseif input.KeyCode == Enum.KeyCode.LeftAlt then
-        MouseModeSwitcherState.LEFT_ALT_HELD = false
     elseif input.KeyCode == Enum.KeyCode.RightAlt then
         MouseModeSwitcherState.RIGHT_ALT_HELD = false
+        MouseModeSwitcherState.RightAltActive = false
     end
 
     if input.UserInputType == Enum.UserInputType.MouseButton2 then
@@ -21542,17 +21540,16 @@ lastGhostMode = nil
 function UnifiedHeartbeat(dt)
     if not Sp3arParvus.Active or not LocalCharReady then return end
 
-    -- Dual Alt combo check (heartbeat backup in case key input was captured by GUI/engine)
+    -- Right-Alt check (heartbeat backup in case key input was captured by GUI/engine)
     if Flags["Misc/MouseModeSwitcher"] then
-        local leftAltDown = Services.UserInputService:IsKeyDown(Enum.KeyCode.LeftAlt)
         local rightAltDown = Services.UserInputService:IsKeyDown(Enum.KeyCode.RightAlt)
-        if leftAltDown and rightAltDown then
-            if not MouseModeSwitcherState.ComboActive then
-                MouseModeSwitcherState.ComboActive = true
+        if rightAltDown then
+            if not MouseModeSwitcherState.RightAltActive then
+                MouseModeSwitcherState.RightAltActive = true
                 TriggerMouseModeSwitcher()
             end
         else
-            MouseModeSwitcherState.ComboActive = false
+            MouseModeSwitcherState.RightAltActive = false
         end
     end
 
@@ -21963,7 +21960,7 @@ else
     ))
 end
 print(string.format("[Sp3arParvus v%s] Br3ak3r: %s", VERSION, Flags["Br3ak3r/Enabled"] and "ON" or "OFF"))
-print(string.format("[Sp3arParvus v%s] Press RIGHT SHIFT to toggle UI visibility", VERSION))
+print(string.format("[Sp3arParvus v%s] Press Left-Alt to open / close the menu", VERSION))
 print(string.format("[Sp3arParvus v%s] Br3ak3r Controls: Ctrl+Click=Break | Ctrl+Z=Undo | Ctrl+B=Toggle", VERSION))
 print(string.format("[Sp3arParvus v%s] Distance Colors: Pink=Closest | Red≤750 | Yellow≤1875 | Green>1875", VERSION))
 
